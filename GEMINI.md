@@ -33,8 +33,8 @@ This project is a Streamlit-based web application designed to fetch, analyze, an
 *   **Offline Test Suite:** 630 unit and module tests covering UI components, core processing, API clients, BigQuery utilities, weekly liveness reconciliation, and migration scripts.
 *   **`tests/` Test Suite:** Integration, evaluation, and BQML regression tests (`test_restaurant_eval.py`, `test_server_e2e.py`, `test_bqml_training.py`, etc.).
 
-### Agent Skills (`_agents/skills/` & `~/.gemini/config/skills/`)
-*   **`_agents/skills/restaurant-uniqueness-explorer/SKILL.md`** (also mirrored globally at `~/.gemini/config/skills/restaurant-uniqueness-explorer/SKILL.md`): Parallel multi-agent workflow (1 subagent per shortlisted restaurant) that performs a 30% 6-pillar sanity check and a 70% deep menu & native-language dish archaeology sweep (with concise telegraph-style output) to answer *"Is it worth going?"* and *"What unique regional dishes should I order?"*. Includes `scripts/fetch_bq_shortlist.py` and `references/subagent_prompt_template.md`.
+### Agent Skills (`skills/` and `.agents/skills.json`)
+*   **`skills/restaurant-uniqueness-explorer/SKILL.md`** (wired at project scope via `.agents/skills.json`, with compatibility symlink at `_agents/skills/restaurant-uniqueness-explorer`): Parallel multi-agent workflow (1 subagent per shortlisted restaurant) that performs a 30% 6-pillar sanity check and a 70% deep menu & native-language dish archaeology sweep (with concise telegraph-style output) to answer *"Is it worth going?"* and *"What unique regional dishes should I order?"*. Includes `scripts/fetch_bq_shortlist.py` and `references/subagent_prompt_template.md`.
 
 ## Setup and Usage
 

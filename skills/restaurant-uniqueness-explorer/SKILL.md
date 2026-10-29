@@ -1,13 +1,8 @@
 ---
 name: restaurant-uniqueness-explorer
 description: >-
-  Orchestrates parallel per-restaurant research subagents (1 agent per restaurant)
-  to evaluate shortlisted restaurants for regional uniqueness, culinary
-  distinctiveness, and "What Would I Order?" dish curation. Use when the user
-  wants to compare shortlisted restaurants, decide if a restaurant is worth
-  visiting, or discover the unique, non-standard regional dishes to order at
-  specific restaurants (either passed in chat or pulled from the BigQuery
-  fsa_master table).
+  Runs parallel per-restaurant subagents to score shortlisted venues on regional distinctiveness
+  and curate non-standard dishes to order. Use when comparing restaurants or menus.
 ---
 
 # Restaurant uniqueness and "what would I order?" explorer
@@ -22,11 +17,11 @@ Dispatches **1 dedicated research subagent per restaurant** in parallel to evalu
 ## Workflow
 
 ### Step 1: Resolve the restaurant shortlist
-1. **Explicit list in chat**: Resolve any Google Maps short links and enrich against BigQuery (`filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master`) via [fetch_bq_shortlist.py](file:///usr/local/google/home/filipegracio/.gemini/config/skills/restaurant-uniqueness-explorer/scripts/fetch_bq_shortlist.py) (`--names`).
-2. **Shortlist from BigQuery**: Run [fetch_bq_shortlist.py](file:///usr/local/google/home/filipegracio/.gemini/config/skills/restaurant-uniqueness-explorer/scripts/fetch_bq_shortlist.py) with `--outcode`, `--borough`, `--search`, `--min-match-score`, or `--unrated-only`.
+1. **Explicit list in chat**: Resolve any Google Maps short links and enrich against BigQuery (`filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master`) via [fetch_bq_shortlist.py](file:///usr/local/google/home/filipegracio/Personal/restaurants_FSA/skills/restaurant-uniqueness-explorer/scripts/fetch_bq_shortlist.py) (`--names`).
+2. **Shortlist from BigQuery**: Run [fetch_bq_shortlist.py](file:///usr/local/google/home/filipegracio/Personal/restaurants_FSA/skills/restaurant-uniqueness-explorer/scripts/fetch_bq_shortlist.py) with `--outcode`, `--borough`, `--search`, `--min-match-score`, or `--unrated-only`.
 
 ### Step 2: Launch 1 subagent per restaurant in parallel
-Populate [subagent_prompt_template.md](file:///usr/local/google/home/filipegracio/.gemini/config/skills/restaurant-uniqueness-explorer/references/subagent_prompt_template.md) and launch **all per-restaurant subagents in a single `invoke_subagent` call** (`TypeName: "self"`, `Model: "inherit"`). Do NOT poll; end your turn and wait for subagent replies.
+Populate [subagent_prompt_template.md](references/subagent_prompt_template.md) and launch **all per-restaurant subagents in a single `invoke_subagent` call** (`TypeName: "self"`, `Model: "inherit"`). Do NOT poll; end your turn and wait for subagent replies.
 
 ### Step 3: Ultra-concise output standard
 > **Research deeply, write ultra-concisely**: Subagents must investigate menus, delivery apps, diaspora reviews, native-language dish names, and culinary science during search, then compress the output into tight bullets under clean headings (never write "Part A/B" or percentage labels in the headings):
