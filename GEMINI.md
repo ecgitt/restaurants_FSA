@@ -34,6 +34,7 @@ This project is a Streamlit-based web application designed to fetch, analyze, an
 *   **`tests/` Test Suite:** Integration, evaluation, and BQML regression tests (`test_restaurant_eval.py`, `test_server_e2e.py`, `test_bqml_training.py`, etc.).
 
 ### Agent Skills (`skills/` and `.agents/skills.json`)
+*   **`skills/restaurant-pareto-shortlist/SKILL.md`** (wired at project scope via `.agents/skills.json`, with compatibility symlink at `_agents/skills/restaurant-pareto-shortlist`): Stage-1 restaurant shortlisting and interactive `generative_ui` Pareto frontier plot (`Visit VoI` vs. `Predicted Rating > 3.0`) with live Google Places status and target-day opening hours verification and zero FSA score display/filtering. Includes `scripts/build_pareto_shortlist.py` and `references/pareto_template.html`.
 *   **`skills/restaurant-uniqueness-explorer/SKILL.md`** (wired at project scope via `.agents/skills.json`, with compatibility symlink at `_agents/skills/restaurant-uniqueness-explorer`): Parallel multi-agent workflow (1 subagent per shortlisted restaurant) that performs a 30% 6-pillar sanity check and a 70% deep menu & native-language dish archaeology sweep (with concise telegraph-style output) to answer *"Is it worth going?"* and *"What unique regional dishes should I order?"*. Includes `scripts/fetch_bq_shortlist.py` and `references/subagent_prompt_template.md`.
 
 ## Setup and Usage

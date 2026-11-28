@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .dot-hit { cursor: pointer; }
+    .dot-hit:hover { filter: brightness(1.12); }
+    .tab-btn[data-active="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .tab-btn[data-active="false"] {
+      background: transparent;
+      color: var(--muted-foreground);
+      border-color: var(--card-border);
+    }
+    .frontier-row[data-selected="true"] {
+      background: var(--accent);
+      border-color: var(--primary);
+    }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-1.5 space-y-2.5">
+    <!-- Controls bar -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex items-center gap-1.5">
+        <span class="font-semibold text-[var(--foreground)] mr-1">Pareto frontier</span>
+        <div class="inline-flex rounded-md overflow-hidden border border-[var(--card-border)]" role="group" aria-label="Scope">
+          <button id="btn-day" type="button" class="tab-btn px-2.5 py-1 font-medium border-0 cursor-pointer" data-active="true">__DAY_LABEL__ open</button>
+          <button id="btn-all" type="button" class="tab-btn px-2.5 py-1 font-medium border-0 border-l border-[var(--card-border)] cursor-pointer" data-active="false">All &gt; __MIN_PRED__</button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          <span>Max distance</span>
+          <input id="dist-slider" type="range" min="3" max="__SLIDER_MAX__" step="1" value="__MAX_DIST__" class="w-20 accent-[var(--primary)] cursor-pointer" />
+          <span id="dist-readout" class="font-mono tabular-nums text-[var(--foreground)] w-11 text-right">&le; __MAX_DIST__ km</span>
+        </label>
+
+        <div class="inline-flex items-center gap-1" role="group" aria-label="Minimum Maps rating">
+          <span class="text-[var(--muted-foreground)] mr-0.5">Maps</span>
+          <button data-maps="0" type="button" class="maps-btn tab-btn px-2 py-0.5 rounded border font-medium cursor-pointer" data-active="true">Any</button>
+          <button data-maps="4.0" type="button" class="maps-btn tab-btn px-2 py-0.5 rounded border font-medium cursor-pointer" data-active="false">4.0+</button>
+          <button data-maps="4.4" type="button" class="maps-btn tab-btn px-2 py-0.5 rounded border font-medium cursor-pointer" data-active="false">4.4+</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main 2-column workspace -->
+    <div class="grid grid-cols-1 md:grid-cols-[1fr_252px] gap-3 items-start">
+      <!-- Left: SVG scatter plot -->
+      <div class="w-full overflow-hidden">
+        <svg id="chart-svg" viewBox="0 0 560 338" class="w-full h-auto block select-none" role="img" aria-label="Pareto frontier of Value of Visiting versus Predicted Score"></svg>
+      </div>
+
+      <!-- Right: Inspector + live frontier list -->
+      <div class="space-y-2 text-xs">
+        <div id="inspector" class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2.5 space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div id="ins-name" class="font-semibold text-[var(--foreground)] truncate text-sm leading-tight">—</div>
+              <div id="ins-sub" class="text-[var(--muted-foreground)] truncate mt-0.5">—</div>
+            </div>
+            <span id="ins-badge" class="shrink-0 px-1.5 py-0.5 rounded text-xs font-medium border border-[var(--card-border)] text-[var(--foreground)]">—</span>
+          </div>
+
+          <div class="grid grid-cols-3 gap-1.5 text-center">
+            <div class="rounded border border-[var(--card-border)] py-1 px-1">
+              <div class="text-[var(--muted-foreground)] leading-none">Visit VoI</div>
+              <div id="ins-voi" class="font-mono tabular-nums font-semibold text-[var(--primary)] mt-1 text-sm leading-none">—</div>
+            </div>
+            <div class="rounded border border-[var(--card-border)] py-1 px-1">
+              <div class="text-[var(--muted-foreground)] leading-none">Pred / 6</div>
+              <div id="ins-pred" class="font-mono tabular-nums font-semibold text-[var(--foreground)] mt-1 text-sm leading-none">—</div>
+            </div>
+            <div class="rounded border border-[var(--card-border)] py-1 px-1">
+              <div class="text-[var(--muted-foreground)] leading-none">Maps</div>
+              <div id="ins-maps" class="font-mono tabular-nums font-semibold text-[var(--foreground)] mt-1 text-sm leading-none">—</div>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 text-[var(--muted-foreground)] pt-0.5">
+            <span id="ins-meta" class="truncate">—</span>
+            <a id="ins-link" href="#" target="_blank" rel="noopener noreferrer" class="shrink-0 font-medium text-[var(--link)] hover:underline">Maps &#8599;</a>
+          </div>
+          <div id="ins-hours" class="text-[var(--muted-foreground)] truncate border-t border-[var(--card-border)] pt-1.5">—</div>
+        </div>
+
+        <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2">
+          <div class="flex items-center justify-between mb-1.5">
+            <span id="frontier-title" class="font-semibold text-[var(--foreground)]">Pareto frontier</span>
+            <span class="text-[var(--muted-foreground)]">Click to pin</span>
+          </div>
+          <div id="frontier-list" class="space-y-1 max-h-[142px] overflow-y-auto pr-0.5"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Compact legend footer -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2.5 h-2.5 rounded-full bg-[var(--primary)]"></span>Pareto frontier (L1)</span>
+        <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-full bg-[var(--chart-2)]"></span>Next-best (L2)</span>
+        <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-full bg-[var(--chart-3)]"></span>Sweet spot (&ge;4.2, VoI &ge;60)</span>
+        <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-full bg-[var(--muted-foreground)] opacity-45"></span>Dominated</span>
+      </div>
+      <span id="status-count" class="font-mono tabular-nums">—</span>
+    </div>
+  </div>
+
+<script>
+// Schema: [name, area, distKm, pred, treePred, linPred, voi, match, mapsRating, reviews, cuisine, dayOpen(0/1), dayHours, cid]
+const RICH = __RICH_JSON__;
+// Schema: [pred, voi, distKm, mapsRating]
+const BG = __BG_JSON__;
+const DAY_SHORT = __DAY_SHORT_JSON__;
+const MIN_PRED = __MIN_PRED__;
+
+const ITEMS = RICH.map((r, i) => ({
+  id: i,
+  name: r[0], area: r[1], dist: r[2],
+  pred: r[3], tree: r[4], lin: r[5],
+  voi: r[6], match: r[7],
+  maps: r[8], rev: r[9],
+  cuisine: r[10], dayOpen: r[11] === 1, dayHours: r[12],
+  url: r[13]
+    ? `https://maps.google.com/?cid=${r[13]}`
+    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(r[0] + " " + r[1] + " London")}`,
+}));
+
+const hasDayOpen = ITEMS.some((d) => d.dayOpen);
+const state = {
+  scope: hasDayOpen ? "day" : "all",
+  maxDist: __MAX_DIST__,
+  minMaps: 0,
+  pinnedId: null,
+  hoveredId: null,
+};
+if (!hasDayOpen) {
+  document.getElementById("btn-day").dataset.active = "false";
+  document.getElementById("btn-all").dataset.active = "true";
+}
+
+function computeParetoLayers(points) {
+  const layerMap = new Map();
+  let remaining = points.slice();
+  for (let lay = 1; lay <= 2; lay++) {
+    const front = [];
+    for (let i = 0; i < remaining.length; i++) {
+      const a = remaining[i];
+      let dominated = false;
+      for (let j = 0; j < remaining.length; j++) {
+        if (i === j) continue;
+        const b = remaining[j];
+        if (b.pred >= a.pred && b.voi >= a.voi && (b.pred > a.pred || b.voi > a.voi)) {
+          dominated = true;
+          break;
+        }
+      }
+      if (!dominated) front.push(a);
+    }
+    const frontSet = new Set(front.map((x) => x.id));
+    front.forEach((x) => layerMap.set(x.id, lay));
+    remaining = remaining.filter((x) => !frontSet.has(x.id));
+  }
+  return layerMap;
+}
+
+function getFiltered() {
+  const richPts = ITEMS.filter((d) => {
+    if (state.scope === "day" && !d.dayOpen) return false;
+    if (d.dist > state.maxDist) return false;
+    if (state.minMaps > 0 && (d.maps === null || d.maps < state.minMaps)) return false;
+    return true;
+  });
+  const bgPts = state.scope === "all"
+    ? BG.filter((b) => b[2] <= state.maxDist && (state.minMaps === 0 || (b[3] !== null && b[3] >= state.minMaps)))
+    : [];
+  return { richPts, bgPts };
+}
+
+function el(tag, attrs, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, String(v));
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function placeLabels(l1Points, sx, sy, bounds) {
+  const placed = [];
+  const candidates = [
+    { dx: 10, dy: -8, anchor: "start" },
+    { dx: -10, dy: -8, anchor: "end" },
+    { dx: 10, dy: 14, anchor: "start" },
+    { dx: -10, dy: 14, anchor: "end" },
+    { dx: 0, dy: -14, anchor: "middle" },
+    { dx: 0, dy: 20, anchor: "middle" },
+    { dx: 12, dy: -22, anchor: "start" },
+    { dx: -12, dy: -22, anchor: "end" },
+    { dx: 12, dy: 26, anchor: "start" },
+    { dx: -12, dy: 26, anchor: "end" },
+  ];
+
+  const ordered = l1Points.slice().sort((a, b) => b.voi - a.voi || b.pred - a.pred);
+  for (const pt of ordered) {
+    const cx = sx(pt.pred);
+    const cy = sy(pt.voi);
+    const shortName = pt.name.length > 20 ? pt.name.slice(0, 18) + "…" : pt.name;
+    const w = shortName.length * 6.4 + 8;
+    const h = 15;
+    let best = null;
+    for (const c of candidates) {
+      const lx = cx + c.dx;
+      const ly = cy + c.dy;
+      const x0 = c.anchor === "start" ? lx : c.anchor === "end" ? lx - w : lx - w / 2;
+      const y0 = ly - h + 3;
+      if (x0 < bounds.x0 + 2 || x0 + w > bounds.x1 - 2 || y0 < bounds.y0 + 2 || y0 + h > bounds.y1 - 2) continue;
+      const hit = placed.some((b) => !(x0 + w + 3 < b.x0 || x0 - 3 > b.x0 + b.w || y0 + h + 2 < b.y0 || y0 - 2 > b.y0 + b.h));
+      if (!hit) {
+        best = { pt, text: shortName, lx, ly, anchor: c.anchor, x0, y0, w, h, cx, cy };
+        break;
+      }
+    }
+    if (!best) {
+      const lx = Math.min(bounds.x1 - w - 4, Math.max(bounds.x0 + 4, cx - w / 2));
+      const ly = Math.max(bounds.y0 + 16, cy - 12);
+      best = { pt, text: shortName, lx, ly, anchor: "start", x0: lx, y0: ly - h + 3, w, h, cx, cy };
+    }
+    placed.push(best);
+  }
+  return placed;
+}
+
+function updateInspector(item, layerMap) {
+  if (!item) {
+    document.getElementById("ins-name").textContent = "No matching venues";
+    document.getElementById("ins-sub").textContent = "Widen distance or Maps filter";
+    const badge = document.getElementById("ins-badge");
+    badge.textContent = "—";
+    badge.style.background = "transparent";
+    badge.style.color = "var(--muted-foreground)";
+    badge.style.borderColor = "var(--card-border)";
+    document.getElementById("ins-voi").textContent = "—";
+    document.getElementById("ins-pred").textContent = "—";
+    document.getElementById("ins-maps").textContent = "—";
+    document.getElementById("ins-meta").textContent = "—";
+    document.getElementById("ins-hours").textContent = "—";
+    document.getElementById("ins-link").href = "#";
+    return;
+  }
+  const lay = layerMap.get(item.id) || 0;
+  document.getElementById("ins-name").textContent = item.name;
+  document.getElementById("ins-sub").textContent = `${item.area} · ${item.dist.toFixed(1)} km · ${item.cuisine}`;
+  const badge = document.getElementById("ins-badge");
+  if (lay === 1) {
+    badge.textContent = "Pareto L1";
+    badge.style.background = "var(--primary)";
+    badge.style.color = "var(--primary-foreground)";
+    badge.style.borderColor = "var(--primary)";
+  } else if (lay === 2) {
+    badge.textContent = "Next-best L2";
+    badge.style.background = "var(--accent)";
+    badge.style.color = "var(--foreground)";
+    badge.style.borderColor = "var(--chart-2)";
+  } else {
+    badge.textContent = "Dominated";
+    badge.style.background = "transparent";
+    badge.style.color = "var(--muted-foreground)";
+    badge.style.borderColor = "var(--card-border)";
+  }
+
+  document.getElementById("ins-voi").textContent = item.voi.toFixed(1);
+  document.getElementById("ins-pred").textContent = item.pred.toFixed(2);
+  document.getElementById("ins-maps").textContent = item.maps !== null ? `${item.maps.toFixed(1)}★` : "—";
+
+  const tl = (item.tree !== null && item.lin !== null) ? `Tree ${item.tree.toFixed(2)} / Lin ${item.lin.toFixed(2)}` : "";
+  const revStr = item.rev > 0 ? ` · ${item.rev.toLocaleString()} rev` : "";
+  document.getElementById("ins-meta").textContent = `Match ${item.match}${revStr}${tl ? " · " + tl : ""}`;
+  document.getElementById("ins-link").href = item.url;
+  document.getElementById("ins-hours").textContent = `${DAY_SHORT}: ${item.dayHours}`;
+}
+
+function render() {
+  const { richPts, bgPts } = getFiltered();
+  const layerMap = computeParetoLayers(richPts);
+  const l1 = richPts.filter((d) => layerMap.get(d.id) === 1).sort((a, b) => a.pred - b.pred);
+  const l2 = richPts.filter((d) => layerMap.get(d.id) === 2).sort((a, b) => a.pred - b.pred);
+
+  let active = null;
+  if (state.hoveredId !== null) active = richPts.find((d) => d.id === state.hoveredId) || null;
+  if (!active && state.pinnedId !== null) active = richPts.find((d) => d.id === state.pinnedId) || null;
+  if (!active) {
+    const l1ByVoi = l1.slice().sort((a, b) => b.voi - a.voi);
+    active = l1ByVoi.length >= 2 ? l1ByVoi[1] : (l1ByVoi[0] || richPts[0] || null);
+    if (active) state.pinnedId = active.id;
+  }
+
+  const svg = document.getElementById("chart-svg");
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+  const W = 560, H = 338;
+  const pad = { l: 46, r: 16, t: 16, b: 38 };
+  const bounds = { x0: pad.l, x1: W - pad.r, y0: pad.t, y1: H - pad.b };
+
+  const xMin = state.scope === "all" ? MIN_PRED : Math.max(MIN_PRED, 3.45);
+  const maxPredSeen = richPts.reduce((m, p) => Math.max(m, p.pred), 4.8);
+  const xMax = Math.max(4.90, Math.ceil((maxPredSeen + 0.1) * 10) / 10);
+  const yMin = state.scope === "all" ? 0 : 28;
+  const yMax = 104;
+
+  const sx = (x) => bounds.x0 + ((x - xMin) / (xMax - xMin)) * (bounds.x1 - bounds.x0);
+  const sy = (y) => bounds.y1 - ((y - yMin) / (yMax - yMin)) * (bounds.y1 - bounds.y0);
+
+  const yTicks = state.scope === "all" ? [0, 20, 40, 60, 80, 100] : [30, 40, 60, 80, 100];
+  for (const yt of yTicks) {
+    const yy = sy(yt);
+    svg.appendChild(el("line", {
+      x1: bounds.x0, y1: yy, x2: bounds.x1, y2: yy,
+      stroke: "var(--border)", "stroke-width": 1, "stroke-opacity": yt === 60 ? 0.55 : 0.3,
+    }));
+    svg.appendChild(el("text", {
+      x: bounds.x0 - 7, y: yy + 3.5, "text-anchor": "end",
+      fill: "var(--muted-foreground)", "font-size": 11,
+    }, String(yt)));
+  }
+
+  const xTicks = state.scope === "all" ? [3.0, 3.5, 4.0, 4.5, 4.8] : [3.5, 3.8, 4.1, 4.4, 4.7];
+  for (const xt of xTicks) {
+    if (xt < xMin - 0.01 || xt > xMax + 0.01) continue;
+    const xx = sx(xt);
+    svg.appendChild(el("line", {
+      x1: xx, y1: bounds.y0, x2: xx, y2: bounds.y1,
+      stroke: "var(--border)", "stroke-width": 1, "stroke-opacity": 0.3,
+    }));
+    svg.appendChild(el("text", {
+      x: xx, y: bounds.y1 + 15, "text-anchor": "middle",
+      fill: "var(--muted-foreground)", "font-size": 11,
+    }, xt.toFixed(1)));
+  }
+
+  svg.appendChild(el("text", {
+    x: (bounds.x0 + bounds.x1) / 2, y: H - 5, "text-anchor": "middle",
+    fill: "var(--muted-foreground)", "font-size": 11.5, "font-weight": 500,
+  }, "Predicted rating (1 to 6 scale)"));
+
+  svg.appendChild(el("text", {
+    x: 13, y: (bounds.y0 + bounds.y1) / 2, "text-anchor": "middle",
+    fill: "var(--muted-foreground)", "font-size": 11.5, "font-weight": 500,
+    transform: `rotate(-90 13 ${(bounds.y0 + bounds.y1) / 2})`,
+  }, "Value of Visiting (0 to 100)"));
+
+  const swX = sx(4.2), swY = sy(100), swW = sx(xMax) - swX, swH = sy(60) - swY;
+  svg.appendChild(el("rect", {
+    x: swX, y: swY, width: swW, height: swH, rx: 4,
+    fill: "var(--chart-3)", "fill-opacity": 0.08,
+    stroke: "var(--chart-3)", "stroke-opacity": 0.28, "stroke-dasharray": "3 3",
+  }));
+  svg.appendChild(el("text", {
+    x: sx(xMax) - 6, y: sy(60) - 6, "text-anchor": "end",
+    fill: "var(--chart-3)", "font-size": 10.5, "font-weight": 600, opacity: 0.85,
+  }, "Sweet spot (Pred ≥ 4.2, VoI ≥ 60)"));
+
+  if (state.scope === "all" && xMin < 3.5) {
+    const x35 = sx(3.5);
+    svg.appendChild(el("line", {
+      x1: x35, y1: bounds.y0, x2: x35, y2: bounds.y1,
+      stroke: "var(--muted-foreground)", "stroke-width": 1, "stroke-dasharray": "4 3", opacity: 0.55,
+    }));
+    svg.appendChild(el("text", {
+      x: x35 - 4, y: bounds.y0 + 13, "text-anchor": "end",
+      fill: "var(--muted-foreground)", "font-size": 10.5,
+    }, "VoI floor (3.5)"));
+  }
+
+  if (l1.length > 0) {
+    const stepCoords = [`${bounds.x0},${sy(l1[0].voi)}`];
+    for (let i = 0; i < l1.length; i++) {
+      const px = sx(l1[i].pred);
+      const py = sy(l1[i].voi);
+      stepCoords.push(`${px},${py}`);
+      if (i < l1.length - 1) stepCoords.push(`${px},${sy(l1[i + 1].voi)}`);
+    }
+    const lastX = sx(l1[l1.length - 1].pred);
+    stepCoords.push(`${lastX},${bounds.y1}`);
+
+    svg.appendChild(el("polygon", {
+      points: `${bounds.x0},${bounds.y1} ${stepCoords.join(" ")}`,
+      fill: "var(--primary)", "fill-opacity": 0.05,
+    }));
+    svg.appendChild(el("polyline", {
+      points: stepCoords.join(" "),
+      fill: "none", stroke: "var(--primary)", "stroke-width": 1.1,
+      "stroke-dasharray": "3 3", "stroke-opacity": 0.4,
+    }));
+    if (l1.length >= 2) {
+      svg.appendChild(el("polyline", {
+        points: l1.map((p) => `${sx(p.pred)},${sy(p.voi)}`).join(" "),
+        fill: "none", stroke: "var(--primary)", "stroke-width": 2.4,
+        "stroke-linecap": "round", "stroke-linejoin": "round",
+      }));
+    }
+  }
+
+  if (l2.length >= 2) {
+    svg.appendChild(el("polyline", {
+      points: l2.map((p) => `${sx(p.pred)},${sy(p.voi)}`).join(" "),
+      fill: "none", stroke: "var(--chart-2)", "stroke-width": 1.4,
+      "stroke-dasharray": "4 3", "stroke-opacity": 0.65,
+    }));
+  }
+
+  if (bgPts.length > 0) {
+    const gBg = el("g", { opacity: 0.28 });
+    for (const b of bgPts) {
+      gBg.appendChild(el("circle", {
+        cx: sx(b[0]), cy: sy(b[1]), r: 2.3,
+        fill: "var(--muted-foreground)",
+      }));
+    }
+    svg.appendChild(gBg);
+  }
+
+  if (active) {
+    const ax = sx(active.pred), ay = sy(active.voi);
+    svg.appendChild(el("line", {
+      x1: bounds.x0, y1: ay, x2: ax, y2: ay,
+      stroke: "var(--foreground)", "stroke-width": 1, "stroke-dasharray": "2 2", opacity: 0.35,
+    }));
+    svg.appendChild(el("line", {
+      x1: ax, y1: ay, x2: ax, y2: bounds.y1,
+      stroke: "var(--foreground)", "stroke-width": 1, "stroke-dasharray": "2 2", opacity: 0.35,
+    }));
+  }
+
+  const sortedDraw = richPts.slice().sort((a, b) => {
+    const la = layerMap.get(a.id) || 0;
+    const lb = layerMap.get(b.id) || 0;
+    const rank = (d, l) => (l === 1 ? 4 : l === 2 ? 3 : (d.pred >= 4.2 && d.voi >= 60 ? 2 : 1));
+    return rank(a, la) - rank(b, lb);
+  });
+
+  for (const d of sortedDraw) {
+    const lay = layerMap.get(d.id) || 0;
+    const cx = sx(d.pred), cy = sy(d.voi);
+    const isSweet = d.pred >= 4.2 && d.voi >= 60;
+    const isAct = active && active.id === d.id;
+
+    let r = 3.5, fill = "var(--muted-foreground)", op = 0.42, stroke = "none", sw = 0;
+    if (lay === 1) {
+      r = 6.5; fill = "var(--primary)"; op = 1; stroke = "var(--card)"; sw = 1.8;
+    } else if (lay === 2) {
+      r = 5.0; fill = "var(--chart-2)"; op = 0.92; stroke = "var(--card)"; sw = 1.2;
+    } else if (isSweet) {
+      r = 4.3; fill = "var(--chart-3)"; op = 0.85; stroke = "var(--card)"; sw = 0.9;
+    }
+
+    if (isAct) {
+      svg.appendChild(el("circle", {
+        cx, cy, r: r + 4.5, fill: "none",
+        stroke: lay === 1 ? "var(--primary)" : "var(--foreground)",
+        "stroke-width": 1.8, opacity: 0.85,
+      }));
+    }
+
+    const dot = el("circle", {
+      cx, cy, r, fill, "fill-opacity": op,
+      stroke, "stroke-width": sw, class: "dot-hit",
+    });
+    dot.addEventListener("mouseenter", () => { state.hoveredId = d.id; render(); });
+    dot.addEventListener("mouseleave", () => { state.hoveredId = null; render(); });
+    dot.addEventListener("click", () => { state.pinnedId = d.id; render(); });
+    svg.appendChild(dot);
+  }
+
+  const labels = placeLabels(l1, sx, sy, bounds);
+  for (const lb of labels) {
+    const distSq = (lb.lx - lb.cx) ** 2 + (lb.ly - lb.cy) ** 2;
+    if (distSq > 220) {
+      svg.appendChild(el("line", {
+        x1: lb.cx, y1: lb.cy, x2: lb.lx, y2: lb.ly - 4,
+        stroke: "var(--primary)", "stroke-width": 0.9, opacity: 0.55,
+      }));
+    }
+    const isAct = active && active.id === lb.pt.id;
+    svg.appendChild(el("rect", {
+      x: lb.x0, y: lb.y0, width: lb.w, height: lb.h, rx: 3,
+      fill: "var(--card)", "fill-opacity": 0.9,
+      stroke: isAct ? "var(--primary)" : "var(--card-border)", "stroke-width": isAct ? 1.2 : 0.7,
+    }));
+    const txt = el("text", {
+      x: lb.x0 + 4, y: lb.ly, "text-anchor": "start",
+      fill: "var(--foreground)", "font-size": 10.5, "font-weight": isAct ? 700 : 600,
+      class: "dot-hit",
+    }, lb.text);
+    txt.addEventListener("mouseenter", () => { state.hoveredId = lb.pt.id; render(); });
+    txt.addEventListener("mouseleave", () => { state.hoveredId = null; render(); });
+    txt.addEventListener("click", () => { state.pinnedId = lb.pt.id; render(); });
+    svg.appendChild(txt);
+  }
+
+  updateInspector(active, layerMap);
+
+  const listEl = document.getElementById("frontier-list");
+  listEl.innerHTML = "";
+  const l1Ordered = l1.slice().sort((a, b) => b.voi - a.voi || b.pred - a.pred);
+  document.getElementById("frontier-title").textContent = `Pareto frontier (${l1Ordered.length})`;
+
+  const listItems = l1Ordered.slice();
+  if (listItems.length < 4) {
+    const l2Extra = l2.slice().sort((a, b) => b.voi - a.voi || b.pred - a.pred).slice(0, 4 - listItems.length);
+    listItems.push(...l2Extra);
+  }
+
+  for (const item of listItems) {
+    const lay = layerMap.get(item.id) || 0;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "frontier-row w-full text-left px-2 py-1 rounded border border-[var(--card-border)] flex items-center justify-between gap-2 cursor-pointer";
+    btn.dataset.selected = active && active.id === item.id ? "true" : "false";
+    btn.innerHTML = `
+      <span class="flex items-center gap-1.5 min-w-0">
+        <span class="inline-block w-2 h-2 rounded-full shrink-0" style="background:${lay === 1 ? "var(--primary)" : "var(--chart-2)"}"></span>
+        <span class="truncate font-medium text-[var(--foreground)]">${item.name}</span>
+      </span>
+      <span class="shrink-0 font-mono tabular-nums text-[var(--muted-foreground)]">${item.voi.toFixed(1)} · ${item.pred.toFixed(2)}</span>
+    `;
+    btn.addEventListener("mouseenter", () => { state.hoveredId = item.id; render(); });
+    btn.addEventListener("mouseleave", () => { state.hoveredId = null; render(); });
+    btn.addEventListener("click", () => { state.pinnedId = item.id; render(); });
+    listEl.appendChild(btn);
+  }
+
+  const totalShown = richPts.length + bgPts.length;
+  document.getElementById("status-count").textContent = `Showing ${totalShown} venues · ${l1Ordered.length} on L1 · ${l2.length} on L2`;
+}
+
+document.getElementById("btn-day").addEventListener("click", () => {
+  state.scope = "day";
+  state.pinnedId = null;
+  document.getElementById("btn-day").dataset.active = "true";
+  document.getElementById("btn-all").dataset.active = "false";
+  render();
+});
+document.getElementById("btn-all").addEventListener("click", () => {
+  state.scope = "all";
+  state.pinnedId = null;
+  document.getElementById("btn-day").dataset.active = "false";
+  document.getElementById("btn-all").dataset.active = "true";
+  render();
+});
+document.getElementById("dist-slider").addEventListener("input", (e) => {
+  state.maxDist = Number(e.target.value);
+  document.getElementById("dist-readout").textContent = `≤ ${state.maxDist} km`;
+  render();
+});
+document.querySelectorAll(".maps-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.minMaps = Number(b.dataset.maps);
+    state.pinnedId = null;
+    document.querySelectorAll(".maps-btn").forEach((x) => { x.dataset.active = x === b ? "true" : "false"; });
+    render();
+  });
+});
+
+render();
+</script>
+</body>
+</html>
