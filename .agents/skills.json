@@ -3,7 +3,6 @@
     {
       "path": "/usr/local/google/home/filipegracio/Personal/restaurants_FSA/skills",
       "include_only": [
-        "restaurant-uniqueness-explorer",
         "restaurant-pareto-shortlist"
       ]
     }
