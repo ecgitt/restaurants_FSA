@@ -21,8 +21,8 @@ from app.core.profile_freshness import max_allowed_enrichment_failures
 
 logger = logging.getLogger(__name__)
 
-GEMINI_ENRICHMENT_BATCH_SIZE = 15
-GEMINI_BQ_TIMEOUT_SECONDS = 240.0
+GEMINI_ENRICHMENT_BATCH_SIZE = 10
+GEMINI_BQ_TIMEOUT_SECONDS = 300.0
 
 TEMP_TABLE_OPTIONS = "OPTIONS(expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 1 DAY))"
 
@@ -160,8 +160,7 @@ _MODEL_PARAMS_STRUCT = {
     "systemInstruction": {"parts": [{"text": _SYSTEM_INSTRUCTION_TEXT}]},
     "generationConfig": {
         "maxOutputTokens": 65535,
-        "temperature": 0.6,
-        "topP": 0.72,
+        "thinkingConfig": {"thinkingLevel": "HIGH"},
     },
     "safetySettings": [
         {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
@@ -460,7 +459,7 @@ def execute_gemini_enrichment(
     dataset_id: str,
     master_table_id: str,
     connection_id: str = "eu.gemini",
-    model_endpoint: str = "gemini-3.8-flash",
+    model_endpoint: str = "gemini-4-hydrogen",
     days_recent: int = 33,
     excluded_locations: list[str] | None = None,
     fhrsids: list[str] | None = None,

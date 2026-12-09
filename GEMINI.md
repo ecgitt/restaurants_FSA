@@ -1,7 +1,7 @@
 # Restaurants FSA Pipeline Guide
 
 ## Project overview
-Headless UK restaurant discovery, enrichment, and BQML preference-scoring pipeline powered by the UK Food Standards Agency (FSA) API, Google Places (New), BigQuery, and BigQuery `AI.GENERATE` (`gemini-3.8-flash`, transitioning to `gemini-4-hydrogen` HIGH in `locations/global`).
+Headless UK restaurant discovery, enrichment, and BQML preference-scoring pipeline powered by the UK Food Standards Agency (FSA) API, Google Places (New), BigQuery, and BigQuery `AI.GENERATE` (`gemini-4-hydrogen` HIGH in `locations/global`, 10-row batches with 300 s timeout and adaptive bisection).
 
 All GCP operations target **`filipegracio-ai-learning`** (`filipegracio_fsa_restaurants.fsa_master`) under the **`@filipegracio.altostrat.com`** domain (`admin@filipegracio.altostrat.com` locally; Cloud Run service account in GCP).
 

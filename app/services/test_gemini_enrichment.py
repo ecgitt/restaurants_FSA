@@ -11,6 +11,8 @@ import pytest
 
 from app.core.pillar_schema import PILLAR_FIELDS, sql_json_object_regex
 from app.services.gemini_enrichment import (
+    GEMINI_BQ_TIMEOUT_SECONDS,
+    GEMINI_ENRICHMENT_BATCH_SIZE,
     MODEL_PARAMS_JSON,
     SCRIPT_BULK_UPDATE_MERGE,
     SCRIPT_GENERATE_INSIGHTS,
@@ -88,7 +90,16 @@ def test_scratch_tables_expire():
 def test_model_params_are_valid_json():
     """The string is interpolated into a raw BigQuery literal, so nothing validates it downstream."""
     params = json.loads(MODEL_PARAMS_JSON)
-    assert params['generationConfig']['maxOutputTokens'] > 0
+    gen_cfg = params['generationConfig']
+    assert gen_cfg['maxOutputTokens'] > 0
+    assert gen_cfg['thinkingConfig'] == {'thinkingLevel': 'HIGH'}
+    assert 'temperature' not in gen_cfg
+    assert 'topP' not in gen_cfg
+    safety = {item['category']: item['threshold'] for item in params['safetySettings']}
+    assert len(safety) == 4
+    assert all(threshold == 'OFF' for threshold in safety.values())
+    assert GEMINI_ENRICHMENT_BATCH_SIZE == 10
+    assert GEMINI_BQ_TIMEOUT_SECONDS == 300.0
 
 
 def test_model_params_enable_google_search_and_maps_grounding():
