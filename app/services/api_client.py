@@ -1,12 +1,12 @@
 import logging
 import time
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import requests
 
 logger = logging.getLogger(__name__)
 
-FSA_API_TIMEOUT: Tuple[float, float] = (10.0, 30.0)
+FSA_API_TIMEOUT: tuple[float, float] = (10.0, 30.0)
 FSA_API_MAX_ATTEMPTS = 3
 FSA_API_HEADERS = {
     "x-api-version": "2",
@@ -24,7 +24,7 @@ def fetch_api_data(
     latitude: float,
     max_results: int,
     page: int = 1,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Fetch one page of establishments from the UK Food Standards Agency API."""
     api_url = (
         f"https://api1-ratings.food.gov.uk/enhanced-search/en-GB/"

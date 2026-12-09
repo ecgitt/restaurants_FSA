@@ -5,7 +5,8 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from google.cloud import bigquery
 
@@ -73,7 +74,7 @@ _SYSTEM_INSTRUCTION_TEXT = (
     "     - The Platform: Are there mentions on native-specific platforms (e.g., WeChat, Naver, RedBook) or translated Google Maps reviews?\n"
     "     - Scale: 1 = English-only mass-market menu with westernized descriptions; 2 = basic anglicized menu; 3 = bilingual dish names or authentic regional terminology; 4 = native-language reviews and untranslated specials; 5 = deep insider linguistic signal (handwritten native specials, staff speaking native language to regulars).\n\n"
     "  4. GEOGRAPHIC PRECISION (The Specificity Test — `specificity_level` Enum):\n"
-    "     - The Zoom Level: Does the restaurant claim a whole country/continent (''Indian'', ''Italian'', ''Pan-Asian'') or a specific region/city (''Kerala,'' ''Hyderabad,'' ''Xi’an,'' ''Gaziantep'')?\n"
+    "     - The Zoom Level: Does the restaurant claim a whole country/continent (''Indian'', ''Italian'', ''Pan-Asian'') or a specific region/city (''Kerala,'' ''Hyderabad,'' ''Xi’an,'' ''Gaziantep'')?\n"  # noqa: RUF001
     "     - The Drill Down: Reward distinct regional sub-cuisines. Penalize generic ''Pan-Asian,'' ''Mediterranean,'' or ''World Food'' concepts.\n"
     "     - Enum Values:\n"
     "       * `GENERIC_NATIONAL`: Country-level, multi-country, or fusion (e.g., ''Indian'', ''Thai'', ''Italian'', ''Pan-Asian'', ''Latin American'').\n"
@@ -244,7 +245,7 @@ def _sql_quote(val: Any) -> str:
 
 def log_insight_conformance(
     client: bigquery.Client, project_id: str, dataset_id: str, insights_table_id: str
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Report how far this run's output strays from the canonical pillar shape."""
     table_ref = f"{project_id}.{dataset_id}.{insights_table_id}"
     try:
@@ -275,11 +276,11 @@ def _resolve_recent_fhrsids(
     dataset_id: str,
     master_table_id: str,
     days_recent: int,
-    excluded_locations: Optional[List[str]],
-    query_timeout: Optional[float],
-) -> List[str]:
+    excluded_locations: list[str] | None,
+    query_timeout: float | None,
+) -> list[str]:
     excl_clause = ""
-    params: List[Any] = [bigquery.ScalarQueryParameter("days_recent", "INT64", int(days_recent))]
+    params: list[Any] = [bigquery.ScalarQueryParameter("days_recent", "INT64", int(days_recent))]
     if excluded_locations:
         excl_clause = "AND localauthorityname NOT IN UNNEST(@excluded_locations)"
         params.append(
@@ -288,7 +289,7 @@ def _resolve_recent_fhrsids(
             )
         )
     select_sql = (
-        f"SELECT CAST(fhrsid AS STRING) AS fhrsid "
+        f"SELECT CAST(fhrsid AS STRING) AS fhrsid "  # noqa: S608
         f"FROM `{project_id}.{dataset_id}.{master_table_id}` "
         f"WHERE DATE_DIFF(CURRENT_DATE(), first_seen, DAY) < @days_recent "
         f"AND in_scope IS NOT FALSE "
@@ -296,7 +297,7 @@ def _resolve_recent_fhrsids(
     )
     job = client.query(select_sql, job_config=bigquery.QueryJobConfig(query_parameters=params))
     rows = wait_for_job(job, timeout=query_timeout or GEMINI_BQ_TIMEOUT_SECONDS)
-    resolved: List[str] = []
+    resolved: list[str] = []
     for row in rows or ():
         fid = row.get("fhrsid") if isinstance(row, dict) else getattr(row, "fhrsid", None)
         if fid is not None and str(fid).strip():
@@ -311,9 +312,9 @@ def _execute_single_gemini_batch(
     master_table_id: str,
     connection_id: str,
     model_endpoint: str,
-    batch_ids: List[str],
-    query_timeout: Optional[float],
-) -> Tuple[int, bool]:
+    batch_ids: list[str],
+    query_timeout: float | None,
+) -> tuple[int, bool]:
     run_id = uuid.uuid4().hex[:12]
     recents_table_id = f"recents_{run_id}"
     insights_table_id = f"genairesults_temp_{run_id}"
@@ -373,11 +374,11 @@ def _run_gemini_batch_with_recovery(
     master_table_id: str,
     connection_id: str,
     model_endpoint: str,
-    batch_ids: List[str],
-    query_timeout: Optional[float],
-    retried_singles: Set[str],
-    progress_callback: Optional[Callable[[str], None]] = None,
-) -> Tuple[int, bool, List[str]]:
+    batch_ids: list[str],
+    query_timeout: float | None,
+    retried_singles: set[str],
+    progress_callback: Callable[[str], None] | None = None,
+) -> tuple[int, bool, list[str]]:
     try:
         merged, tracked = _execute_single_gemini_batch(
             client,
@@ -461,13 +462,13 @@ def execute_gemini_enrichment(
     connection_id: str = "eu.gemini",
     model_endpoint: str = "gemini-3.8-flash",
     days_recent: int = 33,
-    excluded_locations: Optional[List[str]] = None,
-    fhrsids: Optional[List[str]] = None,
+    excluded_locations: list[str] | None = None,
+    fhrsids: list[str] | None = None,
     *,
     batch_size: int = GEMINI_ENRICHMENT_BATCH_SIZE,
-    query_timeout: Optional[float] = GEMINI_BQ_TIMEOUT_SECONDS,
-    progress_callback: Optional[Callable[[str], None]] = None,
-    client: Optional[bigquery.Client] = None,
+    query_timeout: float | None = GEMINI_BQ_TIMEOUT_SECONDS,
+    progress_callback: Callable[[str], None] | None = None,
+    client: bigquery.Client | None = None,
 ) -> bool:
     """Orchestrate Gemini enrichment in bounded batches with timeout bisection."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
@@ -498,8 +499,8 @@ def execute_gemini_enrichment(
 
     total_merged = 0
     tracked_dml_counts = False
-    failed_fhrsids: List[str] = []
-    retried_singles: Set[str] = set()
+    failed_fhrsids: list[str] = []
+    retried_singles: set[str] = set()
     total_target = len(target_fhrsids)
 
     for batch_idx, batch_ids in enumerate(batches, start=1):
@@ -509,7 +510,7 @@ def execute_gemini_enrichment(
         if progress_callback:
             progress_callback(
                 f"✨ Regenerating Gemini profiles: batch {batch_idx}/{len(batches)} "
-                f"({len(batch_ids)} restaurant(s), rows {start_row}–{end_row} of {total_target})..."
+                f"({len(batch_ids)} restaurant(s), rows {start_row}–{end_row} of {total_target})..."  # noqa: RUF001
             )
         merged_in_batch, batch_tracked, batch_failed = _run_gemini_batch_with_recovery(
             bq_client,

@@ -70,7 +70,7 @@ WHERE m.predicted_user_rating IS NULL
   AND (m.postcode IS NULL OR EXISTS (
         SELECT 1 FROM `{project_id}.{dataset_id}.uk_postcode_demographics` AS d
         WHERE REPLACE(UPPER(m.postcode), ' ', '') = REPLACE(UPPER(d.postcode), ' ', '')))
-ORDER BY m.fhrsid"""
+ORDER BY m.fhrsid"""  # noqa: S608
 
 
 def verify_chunk_is_free(client, project_id: str, dataset_id: str, table_id: str,

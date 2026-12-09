@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from google.cloud import bigquery
-import pandas as pd
+import pandas as pd  # noqa: E402
+from google.cloud import bigquery  # noqa: E402
 
-from app.core.bq_client import (
+from app.core.bq_client import (  # noqa: E402
     DEFAULT_ACCOUNT,
     DEFAULT_DATASET_ID,
     DEFAULT_MODEL_NAME,
@@ -27,8 +28,8 @@ from app.core.bq_client import (
     validate_bq_identifier,
     wait_for_job,
 )
-from app.core.priority_scoring import calculate_restaurant_priority
-from app.core.profile_freshness import (
+from app.core.priority_scoring import calculate_restaurant_priority  # noqa: E402
+from app.core.profile_freshness import (  # noqa: E402
     GEMINI_PROFILE_MAX_AGE_DAYS,
     MAPS_LOOKUP_MAX_AGE_DAYS,
     count_needing_gemini_profile,
@@ -36,16 +37,19 @@ from app.core.profile_freshness import (
     summarise_gemini_freshness,
     summarise_maps_freshness,
 )
-from app.services.bq_ingest import load_filtered_data_from_bq
-from app.services.bqml_training import _materialize_model_weight_tables, training_job_status
-from app.services.diagnostics import fetch_system_diagnostics
-from app.services.gemini_enrichment import GEMINI_ENRICHMENT_BATCH_SIZE
-from app.services.ml_prediction import (
+from app.services.bq_ingest import load_filtered_data_from_bq  # noqa: E402
+from app.services.bqml_training import (  # noqa: E402
+    _materialize_model_weight_tables,
+    training_job_status,
+)
+from app.services.diagnostics import fetch_system_diagnostics  # noqa: E402
+from app.services.gemini_enrichment import GEMINI_ENRICHMENT_BATCH_SIZE  # noqa: E402
+from app.services.ml_prediction import (  # noqa: E402
     build_find_query,
     generate_predictions,
     rescore_all_in_scope_predictions,
 )
-from app.services.review_store import bulk_update_reviews
+from app.services.review_store import bulk_update_reviews  # noqa: E402
 
 QUEUE_MODES = ("desk-voi", "confirm-desk", "needs-source")
 
@@ -59,7 +63,7 @@ def _parse_bool_flag(value: str) -> bool:
     raise argparse.ArgumentTypeError(f"Expected boolean ('true' or 'false'), got {value!r}.")
 
 
-def _parse_csv_ids(raw: Optional[str]) -> Optional[List[str]]:
+def _parse_csv_ids(raw: str | None) -> list[str] | None:
     if not raw:
         return None
     seen: dict[str, None] = {}
@@ -70,7 +74,7 @@ def _parse_csv_ids(raw: Optional[str]) -> Optional[List[str]]:
     return list(seen) or None
 
 
-def _emit(payload: Dict[str, Any], as_json: bool, text: str) -> None:
+def _emit(payload: dict[str, Any], as_json: bool, text: str) -> None:
     if as_json:
         print(json.dumps(payload, indent=2, default=str))
     else:
@@ -83,7 +87,7 @@ def _lookup_active_fhrsid_by_name(
     dataset_id: str,
     table_id: str,
     name_query: str,
-) -> tuple[Optional[str], List[Dict[str, Any]]]:
+) -> tuple[str | None, list[dict[str, Any]]]:
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     sql = f"""
     SELECT fhrsid, businessname, postcode, localauthorityname
@@ -92,7 +96,7 @@ def _lookup_active_fhrsid_by_name(
       AND LOWER(businessname) LIKE LOWER(@pattern)
     ORDER BY businessname, postcode
     LIMIT 20
-    """
+    """  # noqa: S608
     job_config = bigquery.QueryJobConfig(
         query_parameters=[
             bigquery.ScalarQueryParameter("pattern", "STRING", f"%{name_query.strip()}%")
@@ -124,7 +128,7 @@ def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
             return 1
         fhrsid = resolved
 
-    row: Dict[str, Any] = {
+    row: dict[str, Any] = {
         "fhrsid": str(fhrsid).strip(),
         "user_rating": args.rating,
         "rating_source": args.source,
@@ -147,7 +151,7 @@ def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
 
 
 def _cmd_triage(args: argparse.Namespace, client: bigquery.Client) -> int:
-    ids: List[str] = []
+    ids: list[str] = []
     for fid in args.fhrsid or []:
         if fid and fid.strip():
             ids.append(fid.strip())
@@ -165,8 +169,8 @@ def _cmd_triage(args: argparse.Namespace, client: bigquery.Client) -> int:
     return 0 if ok else 1
 
 
-def _build_freshness_preview(rows: Sequence[Any], args: argparse.Namespace) -> Dict[str, Any]:
-    preview_rows: List[Dict[str, Any]] = []
+def _build_freshness_preview(rows: Sequence[Any], args: argparse.Namespace) -> dict[str, Any]:
+    preview_rows: list[dict[str, Any]] = []
     for r in rows:
         row_dict = dict(r) if isinstance(r, dict) else {
             k: getattr(r, k, None)
@@ -186,8 +190,8 @@ def _build_freshness_preview(rows: Sequence[Any], args: argparse.Namespace) -> D
 
     gem_age = GEMINI_PROFILE_MAX_AGE_DAYS if args.include_stale else None
     maps_age = MAPS_LOOKUP_MAX_AGE_DAYS if args.include_stale else None
-    gem_kwargs: Dict[str, Any] = {"force": args.force_gemini, "max_age_days": gem_age}
-    maps_kwargs: Dict[str, Any] = {"force": args.force_maps, "max_age_days": maps_age}
+    gem_kwargs: dict[str, Any] = {"force": args.force_gemini, "max_age_days": gem_age}
+    maps_kwargs: dict[str, Any] = {"force": args.force_maps, "max_age_days": maps_age}
 
     gemini_calls = count_needing_gemini_profile(preview_rows, **gem_kwargs)
     maps_calls = count_needing_maps_lookup(preview_rows, **maps_kwargs)
@@ -233,7 +237,7 @@ def _cmd_score(args: argparse.Namespace, client: bigquery.Client) -> int:
         _emit(preview, args.json, text)
         return 0
 
-    progress: Optional[Callable[[str], None]] = None if args.json else print
+    progress: Callable[[str], None] | None = None if args.json else print
     ok, msg = generate_predictions(
         args.project,
         args.dataset,
@@ -252,7 +256,7 @@ def _cmd_score(args: argparse.Namespace, client: bigquery.Client) -> int:
     return 0 if ok else 1
 
 
-def _poll_training_job(args: argparse.Namespace, client: bigquery.Client) -> Optional[str]:
+def _poll_training_job(args: argparse.Namespace, client: bigquery.Client) -> str | None:
     deadline = time.monotonic() + float(args.timeout_s)
     while True:
         status = training_job_status(args.project, args.dataset, args.poll_job_id, client=client)
@@ -271,7 +275,7 @@ def _cmd_rescore(args: argparse.Namespace, client: bigquery.Client) -> int:
             _emit({"ok": False, "job_id": args.poll_job_id, "error": err}, args.json, f"Training job failed: {err}")
             return 1
 
-    progress: Optional[Callable[[str], None]] = None if args.json else print
+    progress: Callable[[str], None] | None = None if args.json else print
     updated = rescore_all_in_scope_predictions(
         project_id=args.project,
         dataset_id=args.dataset,
@@ -445,7 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 

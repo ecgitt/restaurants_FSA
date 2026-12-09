@@ -68,7 +68,7 @@ def build_impact_query(bq_path: str, trained_at: datetime.datetime) -> str:
           AND gemini_profiled_at IS NULL) AS stale_and_unprofiled,
   COUNTIF(predicted_at < TIMESTAMP('{trained_at}')
           AND user_rating IS NOT NULL) AS stale_but_labelled
-FROM `{bq_path}`"""
+FROM `{bq_path}`"""  # noqa: S608
 
 
 def build_invalidate_sql(bq_path: str, trained_at: datetime.datetime) -> str:
@@ -81,7 +81,7 @@ def build_invalidate_sql(bq_path: str, trained_at: datetime.datetime) -> str:
     """
     return f"""UPDATE `{bq_path}`
 SET predicted_user_rating = NULL, predicted_at = NULL
-WHERE predicted_at < TIMESTAMP('{trained_at}')"""
+WHERE predicted_at < TIMESTAMP('{trained_at}')"""  # noqa: S608
 
 
 def run_invalidation(bq_path: str = DEFAULT_BQ_PATH,
@@ -102,7 +102,7 @@ def run_invalidation(bq_path: str = DEFAULT_BQ_PATH,
 
     impact_sql = build_impact_query(bq_path, trained_at)
     logger.info(f"--- impact ---\n{impact_sql}\n")
-    impact = dict(list(wait_for_job(client.query(impact_sql), timeout=60.0))[0].items())
+    impact = dict(next(iter(wait_for_job(client.query(impact_sql), timeout=60.0))).items())
     for key, value in impact.items():
         logger.info(f"  {key:22} {value}")
     logger.info(

@@ -1,22 +1,19 @@
-import pytest
+import unittest
+from unittest.mock import MagicMock, patch  # Added ANY
+
 import pandas as pd
-import numpy as np
-from unittest.mock import patch, MagicMock, call, ANY # Added ANY
+import pytest
+from google.cloud import bigquery  # Import exceptions for error testing
+
 from app.services.bq_ingest import (
-    BigQueryExecutionError,
     ORIGINAL_COLUMNS_TO_KEEP,
+    BigQueryExecutionError,
     _normalize_column_name,
     append_to_bigquery,
     load_fhrsids_from_bq,
     write_to_bigquery,
 )
-from google.cloud import bigquery, exceptions # Import exceptions for error testing
-
-# Attempt to import GenericGBQException for more specific error testing if available
-try:
-    from pandas_gbq.gbq import GenericGBQException
-except ImportError:
-    GenericGBQException = None # Fallback if pandas_gbq is not installed or structure differs
+from app.services.bq_utils import load_filtered_data_from_bq
 
 NEW_BQ_SCHEMA = [
     bigquery.SchemaField(_normalize_column_name('fhrsid'), 'STRING', mode='NULLABLE'),
@@ -138,8 +135,8 @@ def test_write_to_bigquery_logic_with_fixed_schema(mock_bq_client_constructor, m
     job_config_passed = loaded_df_call_args[1]['job_config']
 
     # Assertions on loaded_df (sanitized column names, types)
-    sanitized_original_cols = sorted([_normalize_column_name(col) for col in ORIGINAL_COLUMNS_TO_KEEP])
-    assert sorted(list(loaded_df.columns)) == sanitized_original_cols
+    sanitized_original_cols = sorted(_normalize_column_name(col) for col in ORIGINAL_COLUMNS_TO_KEEP)
+    assert sorted(loaded_df.columns) == sanitized_original_cols
 
     # Check FHRSID type (should be string as per NEW_BQ_SCHEMA)
     sanitized_fhrsid_col = _normalize_column_name('FHRSID')
@@ -163,7 +160,7 @@ def test_write_to_bigquery_logic_with_fixed_schema(mock_bq_client_constructor, m
     assert job_config_passed.write_disposition == bigquery.WriteDisposition.WRITE_TRUNCATE
 
 # --- Tests for append_to_bigquery ---
-import unittest
+
 
 class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCase for easier class-based structure
     @patch('builtins.print') # Patched print
@@ -337,20 +334,12 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
         self.assertTrue(result, "append_to_bigquery should return True on success")
 
         mock_bq_client_instance.load_table_from_dataframe.assert_called_once()
-        args, kwargs = mock_bq_client_instance.load_table_from_dataframe.call_args
+        args, _kwargs = mock_bq_client_instance.load_table_from_dataframe.call_args
         loaded_df = args[0]
 
         fhrsid_sanitized = _normalize_column_name('FHRSID')
         self.assertTrue(pd.api.types.is_string_dtype(loaded_df[fhrsid_sanitized]) or loaded_df[fhrsid_sanitized].dtype == 'object',
                         f"{fhrsid_sanitized} column should be string type, but was {loaded_df[fhrsid_sanitized].dtype}")
-
-        # Expected values after .astype(str) conversion by append_to_bigquery's internal logic
-        # None becomes 'None', pd.NA becomes '<NA>' (depending on pandas version and specific handling)
-        # The function's internal logic does: df_subset[fhrsid_col_name].astype(str)
-        expected_str_values = ["123", "456", "789.0", "None"] # How astype(str) handles None
-        # Need to adjust if pd.NA is handled differently to become "<NA>" by astype(str)
-        # For this test, let's assume None was used for simplicity in input.
-        # If pd.NA was in input and converted, it would be "<NA>"
 
         # Recreate series for comparison based on actual internal astype(str) behavior for various inputs
         # Ensure all elements in the expected series are explicitly strings, including 'None' for None.
@@ -374,12 +363,12 @@ class TestBqUtilsGeminiSelection(unittest.TestCase):
         mock_client = mock_client_cls.return_value
         mock_job = MagicMock()
         mock_client.query.return_value = mock_job
-        
+
         fhrsids = ['123', '456']
         project_id = 'test-proj'
         dataset_id = 'test-ds'
         master_table = 'master'
-        
+
         # Execute with fhrsids
         # Need to import execute_gemini_enrichment locally or ensure it is available in module scope
         from app.services.bq_utils import execute_gemini_enrichment
@@ -390,11 +379,11 @@ class TestBqUtilsGeminiSelection(unittest.TestCase):
             master_table_id=master_table,
             fhrsids=fhrsids
         )
-        
+
         # Verify the first query (IDENTIFY_RECENTS)
         call_args = mock_client.query.call_args_list[0]
         query_executed = call_args[0][0]
-        
+
         self.assertIn("CAST(fhrsid AS STRING) IN ('123', '456')", query_executed)
         self.assertNotIn("DATE_DIFF", query_executed)
 
@@ -404,7 +393,7 @@ class TestBqUtilsGeminiSelection(unittest.TestCase):
         mock_client = mock_client_cls.return_value
         mock_job = MagicMock()
         mock_client.query.return_value = mock_job
-        
+
         from app.services.bq_utils import execute_gemini_enrichment
 
         execute_gemini_enrichment(
@@ -480,8 +469,11 @@ class TestManualReviewIsGone(unittest.TestCase):
 
     def test_neither_filter_takes_a_review_status(self):
         import inspect
+
         from app.services.bq_utils import (
-            execute_gemini_enrichment, load_filtered_data_from_bq)
+            execute_gemini_enrichment,
+            load_filtered_data_from_bq,
+        )
         for fn in (execute_gemini_enrichment, load_filtered_data_from_bq):
             self.assertNotIn('review_status_filter', inspect.signature(fn).parameters, fn.__name__)
 
@@ -489,6 +481,7 @@ class TestManualReviewIsGone(unittest.TestCase):
         """`bulk_update_reviews` accepted it as a writable column. The UI never
         passed one -- it writes `in_scope`, `user_rating` and `rating_source`."""
         import inspect
+
         from app.services import review_store
         source = inspect.getsource(review_store.bulk_update_reviews)
         self.assertNotIn('manual_review', source)
@@ -661,23 +654,21 @@ class TestBulkUpdateTempTableCleanup(unittest.TestCase):
 # pytest test_bq_utils.py
 # Or simply: pytest (if it's in a standard test discovery path)
 
-from app.services.bq_utils import load_filtered_data_from_bq
-
 @patch('google.cloud.bigquery.Client')
 def test_load_filtered_data_with_postcode(mock_client_cls):
     """Test SQL generation for postcode area filtering."""
     mock_client = mock_client_cls.return_value
     mock_job = mock_client.query.return_value
     mock_job.result.return_value = []
-    
+
     load_filtered_data_from_bq(
         'proj', 'ds', 'tbl',
         postcode_areas=['SE1', "E'1"] # Test escaping
     )
-    
-    args, kwargs = mock_client.query.call_args
+
+    args, _kwargs = mock_client.query.call_args
     query = args[0]
-    
+
     # Check for correct SPLIT logic and escaping
     # Note: query string formatting might vary slightly, checking for substring presence
     assert "SPLIT(postcode, ' ')[SAFE_OFFSET(0)] IN ('SE1', 'E''1')" in query
@@ -688,15 +679,15 @@ def test_load_filtered_data_with_date(mock_client_cls):
     mock_client = mock_client_cls.return_value
     mock_job = mock_client.query.return_value
     mock_job.result.return_value = []
-    
+
     load_filtered_data_from_bq(
         'proj', 'ds', 'tbl',
         first_seen_start_date='2023-01-01'
     )
-    
-    args, kwargs = mock_client.query.call_args
+
+    args, _kwargs = mock_client.query.call_args
     query = args[0]
-    
+
     assert "AND first_seen >= '2023-01-01'" in query
 
 @patch('google.cloud.bigquery.Client')
@@ -705,20 +696,20 @@ def test_load_filtered_data_with_local_authority(mock_client_cls):
     mock_client = mock_client_cls.return_value
     mock_job = mock_client.query.return_value
     mock_job.result.return_value = []
-    
+
     load_filtered_data_from_bq(
         'proj', 'ds', 'tbl',
         local_authority_filter=['Aberdeen City', "King's Lynn"]
     )
-    
-    args, kwargs = mock_client.query.call_args
+
+    args, _kwargs = mock_client.query.call_args
     query = args[0]
-    
+
     # Check for inclusion and escaping
     assert "AND localauthorityname IN ('Aberdeen City', 'King''s Lynn')" in query
 
 class TestBulkUpdateReviews(unittest.TestCase):
-    
+
     @patch('app.services.review_store.bigquery.Client')
     @patch('app.services.review_store.write_to_bigquery')
     def test_bulk_update_reviews_logic(self, mock_write, mock_client_cls):
@@ -729,7 +720,7 @@ class TestBulkUpdateReviews(unittest.TestCase):
         mock_client.query.return_value = mock_query_job
         mock_query_job.result.return_value = None
         mock_query_job.num_dml_affected_rows = 5
-        
+
         mock_write.return_value = True
 
         # Simulate UI input
@@ -751,12 +742,12 @@ class TestBulkUpdateReviews(unittest.TestCase):
         # Assertions
         self.assertTrue(success)
         self.assertIn("5 rows updated", message)
-        
+
         # Verify write_to_bigquery called with correct DataFrame
         mock_write.assert_called_once()
         args, kwargs = mock_write.call_args
         df_passed = kwargs.get('df') if 'df' in kwargs else args[0]
-        
+
         self.assertEqual(len(df_passed), 3)
         self.assertEqual(list(df_passed['fhrsid']), selected_fhrsids)
         self.assertEqual(list(df_passed['in_scope']), [True] * 3)
@@ -785,7 +776,7 @@ class TestBulkUpdateReviews(unittest.TestCase):
             'rating_source': ['visited'] * len(selected_fhrsids),
         })
 
-        success, message = bulk_update_reviews(project_id, dataset_id, table_id, df_update)
+        success, _message = bulk_update_reviews(project_id, dataset_id, table_id, df_update)
 
         self.assertTrue(success)
         mock_write.assert_called_once()
@@ -871,6 +862,7 @@ class TestTheV1TextColumnIsGone(unittest.TestCase):
         against a dropped column.
         """
         import inspect
+
         from app.services.bq_utils import load_filtered_data_from_bq
         self.assertNotIn('gemini_insights_status',
                          inspect.signature(load_filtered_data_from_bq).parameters)
@@ -899,7 +891,10 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
 
     @patch('app.services.bq_ingest.bigquery.Client')
     def test_a_failed_filtered_load_raises(self, mock_client):
-        from app.services.bq_utils import BigQueryExecutionError, load_filtered_data_from_bq
+        from app.services.bq_utils import (
+            BigQueryExecutionError,
+            load_filtered_data_from_bq,
+        )
         mock_client.return_value = self._client_that_fails()
 
         with self.assertRaises(BigQueryExecutionError):
@@ -921,7 +916,10 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
         """The UI prints this string. "Error loading data:" on its own sends
         someone to the logs; naming the table and quoting BigQuery's own
         complaint is the difference between a wrong filter and a dead token."""
-        from app.services.bq_utils import BigQueryExecutionError, load_filtered_data_from_bq
+        from app.services.bq_utils import (
+            BigQueryExecutionError,
+            load_filtered_data_from_bq,
+        )
         mock_client.return_value = self._client_that_fails("403 insufficient authentication scopes")
 
         with self.assertRaises(BigQueryExecutionError) as ctx:
@@ -935,7 +933,10 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
         """`raise ... from e` keeps the traceback. Without it the BigQuery
         stack -- the part that says which credential and which scope -- is
         replaced by ours."""
-        from app.services.bq_utils import BigQueryExecutionError, load_filtered_data_from_bq
+        from app.services.bq_utils import (
+            BigQueryExecutionError,
+            load_filtered_data_from_bq,
+        )
         mock_client.return_value = self._client_that_fails()
 
         with self.assertRaises(BigQueryExecutionError) as ctx:
@@ -968,9 +969,9 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
         self.assertTrue(ok)
         # 60 rows / 25 per batch = 3 batches -> 3 start messages + 3 merge completion messages = 6 messages, and 6 temp tables dropped
         self.assertEqual(len(progress_msgs), 6)
-        self.assertIn("batch 1/3 (25 restaurant(s), rows 1–25 of 60)", progress_msgs[0])
+        self.assertIn("batch 1/3 (25 restaurant(s), rows 1–25 of 60)", progress_msgs[0])  # noqa: RUF001
         self.assertIn("Gemini batch 1/3 merged:", progress_msgs[1])
-        self.assertIn("batch 3/3 (10 restaurant(s), rows 51–60 of 60)", progress_msgs[4])
+        self.assertIn("batch 3/3 (10 restaurant(s), rows 51–60 of 60)", progress_msgs[4])  # noqa: RUF001
         self.assertIn("Gemini batch 3/3 merged:", progress_msgs[5])
         self.assertEqual(mock_client.delete_table.call_count, 6)
 
@@ -1041,7 +1042,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
         # Single ['3'] succeeds
         s3_ok = make_ok_jobs()
 
-        mock_client.query.side_effect = [r4, t4] + left_ok + [r2, t2, r_s2_a, t_s2_a] + s2_retry_ok + s3_ok
+        mock_client.query.side_effect = [r4, t4, *left_ok, r2, t2, r_s2_a, t_s2_a, *s2_retry_ok, *s3_ok]
 
         ok = execute_gemini_enrichment(
             project_id='p',
@@ -1145,9 +1146,10 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     @patch('app.services.diagnostics.bigquery.Client')
     def test_ensure_model_feature_importance_skips_materialize_when_timestamp_matches(self, mock_client_cls):
         import datetime
+
         from app.services.bq_utils import ensure_model_feature_importance
 
-        trained_at = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.timezone.utc)
+        trained_at = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.UTC)
         cached_row = {
             "model_name": "restaurant_preference_model",
             "model_trained_at": trained_at,
@@ -1178,10 +1180,11 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     @patch('app.services.diagnostics.bigquery.Client')
     def test_ensure_model_feature_importance_regenerates_when_model_trained_at_changes(self, mock_client_cls):
         import datetime
+
         from app.services.bq_utils import ensure_model_feature_importance
 
-        old_trained = datetime.datetime(2026, 10, 3, 20, 0, 0, tzinfo=datetime.timezone.utc)
-        new_trained = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.timezone.utc)
+        old_trained = datetime.datetime(2026, 10, 3, 20, 0, 0, tzinfo=datetime.UTC)
+        new_trained = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.UTC)
         stale_row = {"model_trained_at": old_trained, "feature": "old_feat"}
         fresh_row = {"model_trained_at": new_trained, "feature": "maps_types_array", "gain_pct": 43.9}
 
@@ -1214,10 +1217,11 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
         self, mock_client_cls, mock_ensure_fi
     ):
         import datetime
+
         from app.services.bq_utils import fetch_system_diagnostics
 
-        trained_at = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.timezone.utc)
-        table_mod = datetime.datetime(2026, 10, 4, 6, 15, 0, tzinfo=datetime.timezone.utc)
+        trained_at = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.UTC)
+        table_mod = datetime.datetime(2026, 10, 4, 6, 15, 0, tzinfo=datetime.UTC)
 
         mock_client = mock_client_cls.return_value
         mock_model = MagicMock()
@@ -1277,9 +1281,10 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
 
     def test_ensure_model_linear_weights_reuses_existing_table_when_timestamp_matches(self):
         import datetime
+
         from app.services.bq_utils import ensure_model_linear_weights
 
-        trained_at = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.timezone.utc)
+        trained_at = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.UTC)
         mock_client = MagicMock()
         read_job = MagicMock()
         read_job.result.return_value = [
@@ -1311,10 +1316,11 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
 
     def test_ensure_model_linear_weights_materializes_when_missing_or_stale(self):
         import datetime
+
         from app.services.bq_utils import ensure_model_linear_weights
 
-        old_trained = datetime.datetime(2026, 10, 4, 0, 0, 0, tzinfo=datetime.timezone.utc)
-        new_trained = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.timezone.utc)
+        old_trained = datetime.datetime(2026, 10, 4, 0, 0, 0, tzinfo=datetime.UTC)
+        new_trained = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.UTC)
         mock_client = MagicMock()
 
         stale_read_job = MagicMock()
@@ -1361,10 +1367,11 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
         self, mock_client_cls, mock_ensure_fi, mock_ensure_lw
     ):
         import datetime
+
         from app.services.bq_utils import fetch_system_diagnostics
 
-        tree_trained = datetime.datetime(2026, 10, 5, 7, 31, 41, tzinfo=datetime.timezone.utc)
-        lin_trained = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.timezone.utc)
+        tree_trained = datetime.datetime(2026, 10, 5, 7, 31, 41, tzinfo=datetime.UTC)
+        lin_trained = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.UTC)
 
         mock_client = mock_client_cls.return_value
         mock_tree = MagicMock()

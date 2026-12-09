@@ -1,17 +1,19 @@
 import datetime
 import math
+
 import pandas as pd
-import pytest
+
 from app.core.data_processing import (
-    haversine_distance_km,
-    get_outcode_coordinates,
-    lookup_outcode_coordinates,
-    extract_outcode,
-    calculate_restaurant_priority,
     LONDON_OUTCODE_CENTROIDS,
-    UNKNOWN_OUTCODE,
     UNKNOWN_LOCATION_PROXIMITY_SCORE,
+    UNKNOWN_OUTCODE,
+    calculate_restaurant_priority,
+    extract_outcode,
+    get_outcode_coordinates,
+    haversine_distance_km,
+    lookup_outcode_coordinates,
 )
+
 
 def test_haversine_distance_km_zero_and_known():
     # Distance from SW16 centroid to itself
@@ -77,8 +79,8 @@ def test_outcode_distances_from_sw16():
     ])
 
     res = calculate_restaurant_priority(df, anchor_lat=sw16_lat, anchor_lon=sw16_lon)
-    dists = dict(zip(res["fhrsid"], res["distance_km"]))
-    
+    dists = dict(zip(res["fhrsid"], res["distance_km"], strict=True))
+
     assert dists["1"] == 0.0
     assert 2.0 <= dists["2"] <= 6.0
     assert 4.0 <= dists["3"] <= 8.0
@@ -110,7 +112,7 @@ def test_a_restaurant_we_can_place_outranks_one_we_cannot():
     ])
 
     res = calculate_restaurant_priority(df, anchor_lat=sw16_lat, anchor_lon=sw16_lon)
-    scores = dict(zip(res["fhrsid"], res["priority_score"]))
+    scores = dict(zip(res["fhrsid"], res["priority_score"], strict=True))
 
     assert scores["nearby"] > scores["unknown"]
 
@@ -145,7 +147,7 @@ def test_calculate_restaurant_priority_unscored_nearby():
     res = calculate_restaurant_priority(df, today_date=today)
     assert len(res) == 1
     row = res.iloc[0]
-    
+
     # Distance should be 0 km
     assert row["distance_km"] == 0.0
     # Proximity score should be 100

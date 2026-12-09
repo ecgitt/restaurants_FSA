@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+
 import pytest
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "build_pareto_shortlist.py"
@@ -22,7 +23,7 @@ def test_assign_pareto_layers_maximizes_both_axes():
         {"name": "F", "pred": 3.80, "voi": 40.0},  # L3 (dominated by D, E)
     ]
     layers = MOD.assign_pareto_layers(rows, max_layers=3)
-    by_name = {r["name"]: lay for r, lay in zip(rows, layers)}
+    by_name = {r["name"]: lay for r, lay in zip(rows, layers, strict=True)}
     assert by_name["A"] == 1
     assert by_name["B"] == 1
     assert by_name["C"] == 1
@@ -34,7 +35,7 @@ def test_assign_pareto_layers_maximizes_both_axes():
 def test_parse_day_fit_handles_continuous_split_late_closed_and_overnight():
     # Continuous Sunday 12:00 - 23:00 fits 16:30 - 19:20
     periods = [{"open": {"day": 0, "hour": 12, "minute": 0}, "close": {"day": 0, "hour": 23, "minute": 0}}]
-    fit, _ = MOD.parse_day_fit(periods, ["Sunday: 12:00 – 11:00 PM"], 0, 990, 1160)
+    fit, _ = MOD.parse_day_fit(periods, ["Sunday: 12:00 – 11:00 PM"], 0, 990, 1160)  # noqa: RUF001
     assert fit == "open_window"
 
     # Split dinner reopening at 17:00 fits 16:30 - 19:20 with 30m grace
@@ -42,13 +43,13 @@ def test_parse_day_fit_handles_continuous_split_late_closed_and_overnight():
         {"open": {"day": 0, "hour": 12, "minute": 0}, "close": {"day": 0, "hour": 15, "minute": 30}},
         {"open": {"day": 0, "hour": 17, "minute": 0}, "close": {"day": 0, "hour": 21, "minute": 0}},
     ]
-    fit, _ = MOD.parse_day_fit(split_periods, ["Sunday: 12:00 – 3:30 PM, 5:00 – 9:00 PM"], 0, 990, 1160)
+    fit, _ = MOD.parse_day_fit(split_periods, ["Sunday: 12:00 – 3:30 PM, 5:00 – 9:00 PM"], 0, 990, 1160)  # noqa: RUF001
     assert fit == "opens_late"
-    assert MOD.format_24h_hours("12:00 – 3:30 PM, 5:00 – 9:00 PM", fit) == "17:00–21:00 (split service)"
+    assert MOD.format_24h_hours("12:00 – 3:30 PM, 5:00 – 9:00 PM", fit) == "17:00–21:00 (split service)"  # noqa: RUF001
 
     # Lunch-only (closes 15:00) is outside evening slot
     lunch_only = [{"open": {"day": 0, "hour": 11, "minute": 30}, "close": {"day": 0, "hour": 15, "minute": 0}}]
-    fit, _ = MOD.parse_day_fit(lunch_only, ["Sunday: 11:30 AM – 3:00 PM"], 0, 990, 1160)
+    fit, _ = MOD.parse_day_fit(lunch_only, ["Sunday: 11:30 AM – 3:00 PM"], 0, 990, 1160)  # noqa: RUF001
     assert fit == "closed_or_outside"
 
     # Closed on target weekday
@@ -58,7 +59,7 @@ def test_parse_day_fit_handles_continuous_split_late_closed_and_overnight():
 
     # Overnight close past midnight (Friday 16:00 -> Saturday 01:00)
     overnight = [{"open": {"day": 5, "hour": 16, "minute": 0}, "close": {"day": 6, "hour": 1, "minute": 0}}]
-    fit, _ = MOD.parse_day_fit(overnight, ["Friday: 4:00 PM – 1:00 AM"], 5, 1080, 1260)
+    fit, _ = MOD.parse_day_fit(overnight, ["Friday: 4:00 PM – 1:00 AM"], 5, 1080, 1260)  # noqa: RUF001
     assert fit == "open_window"
 
 
@@ -75,8 +76,8 @@ def test_safe_coercions_handle_pandas_na_and_nan():
 
 def test_render_pareto_html_validates_js_and_theme_constraints():
     rich = [
-        ["Sanxia Renjia", "Bromley", 10.0, 4.30, 3.74, 4.87, 94.0, 81, 4.4, 579, "Three Gorges", 1, "12:00–22:00", "16226555085967541762"],
-        ["Adchaya Restaurant", "Colliers Wood", 4.7, 4.20, 3.81, 4.59, 71.6, 91, 4.4, 155, "Jaffna Tamil", 1, "11:00–22:00", "2565676612758739787"],
+        ["Sanxia Renjia", "Bromley", 10.0, 4.30, 3.74, 4.87, 94.0, 81, 4.4, 579, "Three Gorges", 1, "12:00–22:00", "16226555085967541762"],  # noqa: RUF001
+        ["Adchaya Restaurant", "Colliers Wood", 4.7, 4.20, 3.81, 4.59, 71.6, 91, 4.4, 155, "Jaffna Tamil", 1, "11:00–22:00", "2565676612758739787"],  # noqa: RUF001
     ]
     bg = [[3.35, 0.0, 4.0, 4.8]]
     html = MOD.render_pareto_html(rich, bg, day_idx=5, min_pred=3.0, max_dist=14)

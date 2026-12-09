@@ -1,6 +1,10 @@
+from unittest.mock import patch
+
 import pytest
-from unittest.mock import patch, MagicMock
-from app.services.fsa_ingest import parse_coordinates, fetch_data_for_all_coordinates
+
+import app.services.fsa_ingest
+from app.services.fsa_ingest import fetch_data_for_all_coordinates, parse_coordinates
+
 
 def test_parse_coordinates_valid():
     input_str = "0.1, 51.5\n-0.2, 52.0"
@@ -22,20 +26,18 @@ def test_parse_coordinates_empty():
     assert result == []
     assert errors == []
 
-import app.services.fsa_ingest
-
 @patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_fetch_data_for_all_coordinates(mock_fetch):
     # Setup mock
     # First call returns one establishment, second call returns None (end of pagination/list)
     mock_fetch.side_effect = [
         {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'id': 1}]}}},
-        None 
+        None
     ]
-    
+
     coords = [(0.1, 51.5)]
     results = fetch_data_for_all_coordinates(coords, max_results=10)
-    
+
     assert len(results) == 1
     assert results[0]['id'] == 1
     assert mock_fetch.call_count >= 1

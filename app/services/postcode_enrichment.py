@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from google.cloud import bigquery
 import requests
+from google.cloud import bigquery
 
 from app.core.bq_client import make_bq_client, wait_for_job
 from app.core.profile_freshness import PreFlightEnrichmentError
@@ -22,7 +22,7 @@ DEFAULT_BQ_PATH = os.environ.get(
 
 
 def build_missing_postcodes_query(
-    master_table_ref: str, target_table_ref: str, limit: Optional[int] = None
+    master_table_ref: str, target_table_ref: str, limit: int | None = None
 ) -> str:
     """Build SQL for missing postcodes deduplicated by normalized postcode key."""
     limit_clause = f"\n        LIMIT {int(limit)}" if limit else ""
@@ -36,7 +36,7 @@ def build_missing_postcodes_query(
               WHERE postcode IS NOT NULL
           )
         GROUP BY REPLACE(UPPER(PostCode), ' ', ''){limit_clause}
-    """
+    """  # noqa: S608
 
 
 def ensure_demographics_table(
@@ -54,7 +54,7 @@ def ensure_demographics_table(
     return client.create_table(bigquery.Table(table_ref, schema=schema), exists_ok=True)
 
 
-def _fetch_postcode_batch(batch: List[str], request_timeout: float) -> tuple[List[Dict[str, Any]], Optional[str]]:
+def _fetch_postcode_batch(batch: list[str], request_timeout: float) -> tuple[list[dict[str, Any]], str | None]:
     try:
         response = requests.post(
             POSTCODES_API_URL,
@@ -66,7 +66,7 @@ def _fetch_postcode_batch(batch: List[str], request_timeout: float) -> tuple[Lis
             logger.warning("%s for batch starting %s", msg, batch[0] if batch else "")
             return [], msg
 
-        rows: List[Dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         for item in response.json().get("result", []):
             q = item.get("query")
             r = item.get("result")
@@ -94,17 +94,17 @@ def _fetch_postcode_batch(batch: List[str], request_timeout: float) -> tuple[Lis
 
 
 def enrich_postcodes(
-    project_id: Optional[str] = None,
-    dataset_id: Optional[str] = None,
+    project_id: str | None = None,
+    dataset_id: str | None = None,
     master_table: str = "fsa_master",
     target_table: str = "uk_postcode_demographics",
     batch_size: int = 100,
-    limit: Optional[int] = None,
+    limit: int | None = None,
     *,
     request_timeout: float = POSTCODES_HTTP_TIMEOUT_SECONDS,
     bq_timeout: float = POSTCODES_BQ_TIMEOUT_SECONDS,
     raise_on_error: bool = True,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> int:
     """Enrich missing postcodes from ``fsa_master`` using ``api.postcodes.io``."""
     if not project_id or not dataset_id:
@@ -133,8 +133,8 @@ def enrich_postcodes(
         logger.info("No missing postcodes to enrich. All postcodes are up to date.")
         return 0
 
-    rows_to_insert: List[Dict[str, Any]] = []
-    batch_errors: List[str] = []
+    rows_to_insert: list[dict[str, Any]] = []
+    batch_errors: list[str] = []
     for i in range(0, len(missing_postcodes), batch_size):
         batch_rows, err = _fetch_postcode_batch(missing_postcodes[i : i + batch_size], request_timeout)
         rows_to_insert.extend(batch_rows)

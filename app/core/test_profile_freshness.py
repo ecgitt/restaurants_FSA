@@ -8,6 +8,7 @@ that is D1. These tests pin both to one function.
 import datetime
 import pathlib
 import unittest
+from typing import Any, ClassVar
 
 import pandas as pd
 
@@ -22,7 +23,7 @@ from app.core.profile_freshness import (
     summarise_maps_freshness,
 )
 
-NOW = datetime.datetime(2026, 9, 23, 12, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 9, 23, 12, 0, tzinfo=datetime.UTC)
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
@@ -109,7 +110,7 @@ class TestNeedsGeminiProfile(unittest.TestCase):
             self.assertFalse(needs_gemini_profile(True, value, now=NOW), value)
 
     def test_it_defaults_to_the_current_time(self):
-        self.assertFalse(needs_gemini_profile(True, datetime.datetime.now(datetime.timezone.utc)))
+        self.assertFalse(needs_gemini_profile(True, datetime.datetime.now(datetime.UTC)))
 
 
 class TestNeedsMapsLookup(unittest.TestCase):
@@ -144,7 +145,7 @@ class TestNeedsMapsLookup(unittest.TestCase):
 
 class TestCountingWhatTheEstimateShows(unittest.TestCase):
 
-    ROWS = [
+    ROWS: ClassVar[list[dict[str, Any]]] = [
         {'gemini_insights_structured': '{"match_score": 90}', 'gemini_profiled_at': days_ago(1), 'maps_lookup_at': days_ago(1)},
         {'gemini_insights_structured': '{"match_score": 90}', 'gemini_profiled_at': days_ago(400), 'maps_lookup_at': days_ago(100)},
         {'gemini_insights_structured': None, 'gemini_profiled_at': None, 'maps_lookup_at': None},

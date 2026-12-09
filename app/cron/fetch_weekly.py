@@ -5,10 +5,10 @@ import datetime
 import logging
 import math
 import os
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any
 
-from google.cloud import bigquery
 import pandas as pd
+from google.cloud import bigquery
 
 from app.core.bq_client import make_bq_client, wait_for_job
 from app.services.bq_ingest import (
@@ -40,7 +40,7 @@ DATASET_ID = "filipegracio_fsa_restaurants"
 CONFIG_TABLE_ID = "config_search_params"
 
 
-def compute_area_bbox(lat: float, lon: float, radius_km: float = 5.0) -> Tuple[float, float, float, float]:
+def compute_area_bbox(lat: float, lon: float, radius_km: float = 5.0) -> tuple[float, float, float, float]:
     """Compute ``(min_lat, max_lat, min_lon, max_lon)`` around ``(lat, lon)`` for ``radius_km``."""
     lat_delta = float(radius_km) / 111.0
     cos_lat = max(0.1, abs(math.cos(math.radians(float(lat)))))
@@ -53,7 +53,7 @@ def compute_area_bbox(lat: float, lon: float, radius_km: float = 5.0) -> Tuple[f
     )
 
 
-def _unpack_process_result(res, all_api_establishments) -> Tuple[List[dict], Set[str], str]:
+def _unpack_process_result(res, all_api_establishments) -> tuple[list[dict], set[str], str]:
     if isinstance(res, tuple) and len(res) == 3:
         new_restaurants, seen_ids, summary_msg = res
         return new_restaurants, set(seen_ids or ()), summary_msg
@@ -68,7 +68,7 @@ def _unpack_process_result(res, all_api_establishments) -> Tuple[List[dict], Set
     return new_restaurants, set(seen_ids), summary_msg
 
 
-def get_config_params() -> List[dict]:
+def get_config_params() -> list[dict]:
     """Read deduplicated configuration parameters from BigQuery."""
     client = make_bq_client(PROJECT_ID, client_cls=bigquery.Client)
     table_ref = f"{PROJECT_ID}.{DATASET_ID}.{CONFIG_TABLE_ID}"
@@ -81,14 +81,14 @@ def get_config_params() -> List[dict]:
       target_bq_table
     FROM `{table_ref}`
     GROUP BY ROUND(latitude, 4), ROUND(longitude, 4), max_results, COALESCE(radius, 5.0), target_bq_table
-    """
+    """  # noqa: S608
     logger.info("Reading config from %s", table_ref)
     results = wait_for_job(client.query(query), timeout=60.0)
     return [dict(row) for row in results]
 
 
 def _append_new_records(
-    new_restaurants: List[dict],
+    new_restaurants: list[dict],
     project_id: str,
     dataset_id: str,
     table_id: str,
@@ -111,8 +111,8 @@ def _append_new_records(
     logger.info("Append successful.")
 
 
-def _collect_api_rating_updates(all_api_establishments: List[dict]) -> Dict[str, Dict[str, Any]]:
-    updates: Dict[str, Dict[str, Any]] = {}
+def _collect_api_rating_updates(all_api_establishments: list[dict]) -> dict[str, dict[str, Any]]:
+    updates: dict[str, dict[str, Any]] = {}
     for est in all_api_establishments or []:
         if not isinstance(est, dict) or est.get("FHRSID") is None:
             continue
@@ -138,7 +138,7 @@ def _reconcile_unseen_liveness(
     lon: float,
     radius_km: float,
     today_str: str,
-) -> List[str]:
+) -> list[str]:
     area_bbox = compute_area_bbox(lat, lon, radius_km=radius_km)
     unseen = candidates_for_liveness_check(project_id, dataset_id, table_id, area_bbox, today=today_str)
     if not unseen:
@@ -146,9 +146,9 @@ def _reconcile_unseen_liveness(
 
     logger.info("Probing %d unseen active candidate(s) in search bbox...", len(unseen))
     probes = probe_establishments(unseen)
-    newly_delisted: List[str] = []
-    still_live: List[str] = []
-    probe_rating_updates: Dict[str, Dict[str, Any]] = {}
+    newly_delisted: list[str] = []
+    still_live: list[str] = []
+    probe_rating_updates: dict[str, dict[str, Any]] = {}
     for fid, info in probes.items():
         status = info.get("status_code") or info.get("http_status")
         if status == 404:
@@ -161,7 +161,7 @@ def _reconcile_unseen_liveness(
                 probe_rating_updates[fid] = {"ratingvalue": rv, "newratingpending": nrp}
 
     if still_live:
-        live_kwargs: Dict[str, Any] = {"today": today_str}
+        live_kwargs: dict[str, Any] = {"today": today_str}
         if probe_rating_updates:
             live_kwargs["rating_updates"] = probe_rating_updates
         touch_seen_fhrsids(project_id, dataset_id, table_id, still_live, **live_kwargs)
@@ -175,8 +175,11 @@ def run_sync_for_config(config: dict) -> None:
     """Run synchronization for a single configuration row."""
     lat = config.get("latitude")
     lon = config.get("longitude")
-    max_results = config.get("max_results")
+    max_results_raw = config.get("max_results")
+    max_results = int(max_results_raw) if max_results_raw is not None else 5000
     target_bq_path = config.get("target_bq_table")
+    if not isinstance(target_bq_path, str) or not target_bq_path.strip():
+        raise ValueError(f"Missing target_bq_table in config: {config}")
 
     logger.info("Starting sync for target: %s with max_results: %s", target_bq_path, max_results)
     project_id, dataset_id, table_id = parse_bq_path(target_bq_path)
@@ -209,7 +212,7 @@ def run_sync_for_config(config: dict) -> None:
         return
 
     api_rating_updates = _collect_api_rating_updates(all_api_establishments)
-    touch_kwargs: Dict[str, Any] = {"today": today_str}
+    touch_kwargs: dict[str, Any] = {"today": today_str}
     if api_rating_updates:
         touch_kwargs["rating_updates"] = api_rating_updates
     touched = touch_seen_fhrsids(project_id, dataset_id, table_id, seen_ids, **touch_kwargs)
@@ -231,7 +234,9 @@ def main() -> None:
         configs = get_config_params()
     except Exception as e:
         logger.exception("Could not read the search configuration: %s", e)
-        raise SystemExit(f"Weekly fetch aborted: could not read the search configuration: {e}")
+        raise SystemExit(
+            f"Weekly fetch aborted: could not read the search configuration: {e}"
+        ) from e
 
     if not configs:
         logger.warning("No configuration found in config table.")

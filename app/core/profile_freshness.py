@@ -16,7 +16,8 @@ than something that happens the moment this lands.
 """
 import datetime
 import math
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 # Six months. A profile describes a restaurant's cuisine, menu language and
 # neighbourhood -- things that move on the scale of a refurbishment, not a
@@ -30,7 +31,7 @@ PROFILE_COLUMN = 'gemini_insights_structured'
 PROFILED_AT_COLUMN = 'gemini_profiled_at'
 MAPS_LOOKUP_AT_COLUMN = 'maps_lookup_at'
 
-_UTC = datetime.timezone.utc
+_UTC = datetime.UTC
 
 
 class PreFlightEnrichmentError(RuntimeError):
@@ -44,7 +45,7 @@ def _is_missing(value: Any) -> bool:
     return value is None or value != value
 
 
-def _as_utc(value: Any) -> Optional[datetime.datetime]:
+def _as_utc(value: Any) -> datetime.datetime | None:
     """A timestamp from BigQuery, a DataFrame or a JSON string, as aware UTC.
 
     Returns None for anything unreadable. Every caller treats None as "leave it
@@ -89,9 +90,9 @@ def needs_gemini_profile(
     profiled_at: Any,
     *,
     force: bool = False,
-    now: Optional[datetime.datetime] = None,
-    max_age_days: Optional[int] = GEMINI_PROFILE_MAX_AGE_DAYS,
-    cutoff_date: Optional[Any] = None,
+    now: datetime.datetime | None = None,
+    max_age_days: int | None = GEMINI_PROFILE_MAX_AGE_DAYS,
+    cutoff_date: Any | None = None,
 ) -> bool:
     """Whether this restaurant should be sent to `AI.GENERATE`.
 
@@ -120,9 +121,9 @@ def needs_maps_lookup(
     maps_lookup_at: Any,
     *,
     force: bool = False,
-    now: Optional[datetime.datetime] = None,
-    max_age_days: Optional[int] = None,
-    cutoff_date: Optional[Any] = None,
+    now: datetime.datetime | None = None,
+    max_age_days: int | None = None,
+    cutoff_date: Any | None = None,
 ) -> bool:
     """Whether this restaurant should be queried against Google Places.
 
@@ -157,32 +158,34 @@ def row_needs_maps_lookup(row: Mapping[str, Any], **kwargs: Any) -> bool:
     return needs_maps_lookup(row.get(MAPS_LOOKUP_AT_COLUMN), **kwargs)
 
 
-def count_needing_gemini_profile(rows: Iterable[Mapping[str, Any]], **kwargs: Any) -> int:
+def _coerce_rows(rows: Any) -> list[Mapping[str, Any]]:
+    """Accept either a DataFrame-like object with ``.to_dict`` or any row iterable."""
+    to_dict = getattr(rows, 'to_dict', None)
+    if callable(to_dict):
+        return list(to_dict('records'))
+    return list(rows)
+
+
+def count_needing_gemini_profile(rows: Any, **kwargs: Any) -> int:
     """How many of these rows a run would pay for -- the UI's estimate.
 
     Accepts a DataFrame as well as an iterable of mappings: iterating a
     DataFrame directly yields its column names, which would count silently and
     wrongly.
     """
-    if hasattr(rows, 'to_dict'):
-        rows = rows.to_dict('records')
-    return sum(1 for row in rows if row_needs_gemini_profile(row, **kwargs))
+    return sum(1 for row in _coerce_rows(rows) if row_needs_gemini_profile(row, **kwargs))
 
 
-def count_needing_maps_lookup(rows: Iterable[Mapping[str, Any]], **kwargs: Any) -> int:
+def count_needing_maps_lookup(rows: Any, **kwargs: Any) -> int:
     """How many of these rows a run would query on Google Places."""
-    if hasattr(rows, 'to_dict'):
-        rows = rows.to_dict('records')
-    return sum(1 for row in rows if row_needs_maps_lookup(row, **kwargs))
+    return sum(1 for row in _coerce_rows(rows) if row_needs_maps_lookup(row, **kwargs))
 
 
 def summarise_gemini_freshness(
-    rows: Iterable[Mapping[str, Any]], **kwargs: Any
+    rows: Any, **kwargs: Any
 ) -> dict[str, int]:
     """Break down a batch into missing, stale/forced, and cached Gemini profiles."""
-    if hasattr(rows, 'to_dict'):
-        rows = rows.to_dict('records')
-    row_list = list(rows)
+    row_list = _coerce_rows(rows)
     total = len(row_list)
     missing = 0
     stale = 0
@@ -203,12 +206,10 @@ def summarise_gemini_freshness(
 
 
 def summarise_maps_freshness(
-    rows: Iterable[Mapping[str, Any]], **kwargs: Any
+    rows: Any, **kwargs: Any
 ) -> dict[str, int]:
     """Break down a batch into missing, stale/forced, and cached Maps lookups."""
-    if hasattr(rows, 'to_dict'):
-        rows = rows.to_dict('records')
-    row_list = list(rows)
+    row_list = _coerce_rows(rows)
     total = len(row_list)
     missing = 0
     stale = 0
@@ -248,29 +249,87 @@ def _row_attr(row: Any, key: str, default: Any = None) -> Any:
     return getattr(row, key, default)
 
 
+def _verify_targeted_maps(
+    row_by_id: dict[str, Any],
+    targeted_fhrsids: Sequence[str],
+    *,
+    now: datetime.datetime | None,
+    max_age_days: int | None,
+    cutoff_date: Any,
+    max_failure_ratio: float,
+) -> None:
+    still_stale = [
+        str(fid)
+        for fid in targeted_fhrsids
+        if (r := row_by_id.get(str(fid))) is not None
+        and needs_maps_lookup(
+            _row_attr(r, MAPS_LOOKUP_AT_COLUMN),
+            force=False,
+            now=now,
+            max_age_days=max_age_days,
+            cutoff_date=cutoff_date,
+        )
+    ]
+    allowed = max_allowed_enrichment_failures(len(targeted_fhrsids), max_failure_ratio)
+    if len(still_stale) > allowed:
+        sample = ", ".join(still_stale[:5])
+        raise PreFlightEnrichmentError(
+            f"Maps enrichment verification failed: {len(still_stale)}/{len(targeted_fhrsids)} "
+            f"targeted restaurants remain unrefreshed (allowed <= {allowed}; sample FHRSIDs: {sample})."
+        )
+
+
+def _verify_targeted_gemini(
+    row_by_id: dict[str, Any],
+    targeted_fhrsids: Sequence[str],
+    *,
+    now: datetime.datetime | None,
+    max_age_days: int | None,
+    cutoff_date: Any,
+    max_failure_ratio: float,
+) -> None:
+    still_stale = []
+    for fid in targeted_fhrsids:
+        r = row_by_id.get(str(fid))
+        if r is None:
+            continue
+        row_has_prof = _row_attr(r, 'has_profile')
+        if row_has_prof is None:
+            row_has_prof = has_profile(_row_attr(r, PROFILE_COLUMN))
+        if needs_gemini_profile(
+            bool(row_has_prof),
+            _row_attr(r, PROFILED_AT_COLUMN),
+            force=False,
+            now=now,
+            max_age_days=max_age_days,
+            cutoff_date=cutoff_date,
+        ):
+            still_stale.append(str(fid))
+    allowed = max_allowed_enrichment_failures(len(targeted_fhrsids), max_failure_ratio)
+    if len(still_stale) > allowed:
+        sample = ", ".join(still_stale[:5])
+        raise PreFlightEnrichmentError(
+            f"Gemini enrichment verification failed: {len(still_stale)}/{len(targeted_fhrsids)} "
+            f"targeted restaurants remain unprofiled or stale (allowed <= {allowed}; sample FHRSIDs: {sample})."
+        )
+
+
 def verify_post_enrichment_rows(
     rows: Iterable[Any],
     *,
     maps_targeted_fhrsids: Sequence[str] = (),
     gemini_targeted_fhrsids: Sequence[str] = (),
-    started_at: Optional[datetime.datetime] = None,
-    maps_max_age_days: Optional[int] = None,
-    maps_cutoff_date: Optional[Any] = None,
+    started_at: datetime.datetime | None = None,
+    maps_max_age_days: int | None = None,
+    maps_cutoff_date: Any | None = None,
     force_maps: bool = False,
-    gemini_max_age_days: Optional[int] = None,
-    gemini_cutoff_date: Optional[Any] = None,
+    gemini_max_age_days: int | None = None,
+    gemini_cutoff_date: Any | None = None,
     force_gemini: bool = False,
-    now: Optional[datetime.datetime] = None,
+    now: datetime.datetime | None = None,
     max_failure_ratio: float = MAX_ENRICHMENT_FAILURE_RATIO,
 ) -> None:
-    """Verify that targeted Maps and Gemini rows were actually refreshed.
-
-    When `force_maps` or `force_gemini` is True, a row counts as refreshed if
-    its timestamp is at or after `started_at` (when provided). Otherwise, it
-    counts as refreshed if it no longer triggers `needs_maps_lookup` /
-    `needs_gemini_profile`. Raises `PreFlightEnrichmentError` if the number of
-    unrefreshed rows exceeds `max_allowed_enrichment_failures`.
-    """
+    """Verify that targeted Maps and Gemini rows were actually refreshed."""
     row_by_id = {str(_row_attr(r, 'fhrsid')): r for r in rows if _row_attr(r, 'fhrsid') is not None}
     if not row_by_id:
         return
@@ -279,50 +338,22 @@ def verify_post_enrichment_rows(
     gemini_effective_cutoff = started_at if (force_gemini and started_at is not None) else gemini_cutoff_date
 
     if maps_targeted_fhrsids:
-        still_stale_maps = []
-        for fid in maps_targeted_fhrsids:
-            r = row_by_id.get(str(fid))
-            if r is None:
-                continue
-            if needs_maps_lookup(
-                _row_attr(r, MAPS_LOOKUP_AT_COLUMN),
-                force=False,
-                now=now,
-                max_age_days=maps_max_age_days,
-                cutoff_date=maps_effective_cutoff,
-            ):
-                still_stale_maps.append(str(fid))
-        allowed_maps = max_allowed_enrichment_failures(len(maps_targeted_fhrsids), max_failure_ratio)
-        if len(still_stale_maps) > allowed_maps:
-            sample = ", ".join(still_stale_maps[:5])
-            raise PreFlightEnrichmentError(
-                f"Maps enrichment verification failed: {len(still_stale_maps)}/{len(maps_targeted_fhrsids)} "
-                f"targeted restaurants remain unrefreshed (allowed <= {allowed_maps}; sample FHRSIDs: {sample})."
-            )
+        _verify_targeted_maps(
+            row_by_id,
+            maps_targeted_fhrsids,
+            now=now,
+            max_age_days=maps_max_age_days,
+            cutoff_date=maps_effective_cutoff,
+            max_failure_ratio=max_failure_ratio,
+        )
 
     if gemini_targeted_fhrsids:
-        still_stale_gemini = []
-        for fid in gemini_targeted_fhrsids:
-            r = row_by_id.get(str(fid))
-            if r is None:
-                continue
-            row_has_prof = _row_attr(r, 'has_profile')
-            if row_has_prof is None:
-                row_has_prof = has_profile(_row_attr(r, PROFILE_COLUMN))
-            if needs_gemini_profile(
-                bool(row_has_prof),
-                _row_attr(r, PROFILED_AT_COLUMN),
-                force=False,
-                now=now,
-                max_age_days=gemini_max_age_days,
-                cutoff_date=gemini_effective_cutoff,
-            ):
-                still_stale_gemini.append(str(fid))
-        allowed_gemini = max_allowed_enrichment_failures(len(gemini_targeted_fhrsids), max_failure_ratio)
-        if len(still_stale_gemini) > allowed_gemini:
-            sample = ", ".join(still_stale_gemini[:5])
-            raise PreFlightEnrichmentError(
-                f"Gemini enrichment verification failed: {len(still_stale_gemini)}/{len(gemini_targeted_fhrsids)} "
-                f"targeted restaurants remain unprofiled or stale (allowed <= {allowed_gemini}; sample FHRSIDs: {sample})."
-            )
+        _verify_targeted_gemini(
+            row_by_id,
+            gemini_targeted_fhrsids,
+            now=now,
+            max_age_days=gemini_max_age_days,
+            cutoff_date=gemini_effective_cutoff,
+            max_failure_ratio=max_failure_ratio,
+        )
 

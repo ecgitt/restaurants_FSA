@@ -16,7 +16,7 @@ carry every path below. See D-08 in the track's decision log.
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 # The profiler returns prose around its JSON often enough that every consumer
 # has always stripped it. Two real shapes in production: markdown ``` fences,
@@ -37,7 +37,7 @@ class PillarField:
     """
     column: str
     bq_type: str
-    keys: Tuple[str, ...]
+    keys: tuple[str, ...]
     is_feature: bool
     description: str
     required: bool = True
@@ -52,7 +52,7 @@ class PillarField:
 # additive Stage-2 plausible discriminators, and match_score. The free-text
 # fields are for the UI and must stay out of the feature list -- they are
 # unbounded model prose, not signal.
-PILLAR_FIELDS: Tuple[PillarField, ...] = (
+PILLAR_FIELDS: tuple[PillarField, ...] = (
     PillarField('match_score', 'INT64', ('match_score',), True,
                 'Overall 0-100 fit against the taste profile.'),
     PillarField('pillar_value_rating', 'INT64', ('1_value_and_volume', 'rating'), True,
@@ -98,17 +98,17 @@ PILLAR_FIELDS: Tuple[PillarField, ...] = (
 
 # Additive columns that are not derived from the profile JSON. They live here
 # so Phase 4's migration has one list to read rather than two.
-NON_JSON_COLUMNS: Tuple[Tuple[str, str], ...] = (
+NON_JSON_COLUMNS: tuple[tuple[str, str], ...] = (
     ('gemini_profiled_at', 'TIMESTAMP'),
     ('maps_lookup_at', 'TIMESTAMP'),
     ('maps_found', 'BOOL'),
 )
 
-FEATURE_COLUMNS: Tuple[str, ...] = tuple(f.column for f in PILLAR_FIELDS if f.is_feature)
-ALL_COLUMNS: Tuple[str, ...] = tuple(f.column for f in PILLAR_FIELDS)
+FEATURE_COLUMNS: tuple[str, ...] = tuple(f.column for f in PILLAR_FIELDS if f.is_feature)
+ALL_COLUMNS: tuple[str, ...] = tuple(f.column for f in PILLAR_FIELDS)
 
 
-def unwrap_json(raw: Optional[str]) -> Optional[Dict[str, Any]]:
+def unwrap_json(raw: str | None) -> dict[str, Any] | None:
     """Parse a stored `gemini_insights_structured` value, or None.
 
     Returns None rather than raising for the two malformed shapes production
@@ -127,7 +127,7 @@ def unwrap_json(raw: Optional[str]) -> Optional[Dict[str, Any]]:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _walk(payload: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
+def _walk(payload: dict[str, Any], keys: tuple[str, ...]) -> Any:
     node: Any = payload
     for key in keys:
         if not isinstance(node, dict) or key not in node:
@@ -136,7 +136,7 @@ def _walk(payload: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
     return node
 
 
-def extract(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def extract(payload: dict[str, Any] | None) -> dict[str, Any]:
     """Map a parsed profile onto the canonical columns.
 
     Missing values come back as None, never as 0. Reading a missing score as
@@ -147,7 +147,7 @@ def extract(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {field.column: _walk(payload, field.keys) for field in PILLAR_FIELDS}
 
 
-def missing_paths(payload: Optional[Dict[str, Any]]) -> List[str]:
+def missing_paths(payload: dict[str, Any] | None) -> list[str]:
     """Which canonical paths this profile fails to provide.
 
     The conformance check. An empty list means the profile is usable as-is; a
@@ -191,7 +191,7 @@ def sql_extract(field: PillarField, column_ref: str = 'm.gemini_insights_structu
 
 
 def sql_select_list(column_ref: str = 'm.gemini_insights_structured',
-                    fields: Optional[Tuple[PillarField, ...]] = None,
+                    fields: tuple[PillarField, ...] | None = None,
                     for_format_template: bool = False) -> str:
     """A `SELECT` fragment aliasing every field to its canonical column."""
     chosen = PILLAR_FIELDS if fields is None else fields
@@ -234,10 +234,10 @@ def sql_conformance_check(table_ref: str, column: str = 'gemini_insights',
 FROM (
   SELECT REGEXP_EXTRACT({column}, {regex}) AS u
   FROM `{table_ref}`{predicate}
-)"""
+)"""  # noqa: S608
 
 
-def summarise_conformance(row: Dict[str, Any]) -> Tuple[int, Dict[str, int]]:
+def summarise_conformance(row: dict[str, Any]) -> tuple[int, dict[str, int]]:
     """Reduce a conformance row to (total, {column: missing}) for non-zero misses."""
     total = int(row.get(CONFORMANCE_TOTAL) or 0)
     offenders = {

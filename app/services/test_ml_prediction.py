@@ -1,5 +1,5 @@
 import datetime
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from app.core.profile_freshness import GEMINI_PROFILE_MAX_AGE_DAYS
 from app.services.gemini_enrichment import GEMINI_ENRICHMENT_BATCH_SIZE
@@ -7,7 +7,7 @@ from app.services.ml_prediction import generate_predictions
 
 
 def _days_ago(days):
-    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    return datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days)
 
 
 class DummyRow:
@@ -463,7 +463,7 @@ class TestPredictionPreFlightGateAndTimeout:
         mock_bq.return_value = _mock_client([row])
 
         progress_messages = []
-        ok, msg = generate_predictions(
+        ok, _msg = generate_predictions(
             'p', 'd', 't', 'm',
             target_fhrsids=['1'],
             progress_callback=progress_messages.append,
@@ -544,7 +544,10 @@ class TestTwoStageHurdlePredictionRouting:
         assert '(m.predicted_user_rating IS NULL OR m.gemini_insights_structured IS NULL)' in untargeted_find
 
     def test_build_find_query_excludes_delisted_in_both_targeted_and_untargeted_modes(self):
-        from app.services.ml_prediction import build_find_query, build_prediction_input_select
+        from app.services.ml_prediction import (
+            build_find_query,
+            build_prediction_input_select,
+        )
 
         targeted_find = build_find_query('p', 'd', 't', target_fhrsids=['1599285'])
         untargeted_find = build_find_query('p', 'd', 't', target_fhrsids=None, limit=25)

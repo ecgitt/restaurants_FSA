@@ -11,32 +11,37 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from google.cloud import bigquery
-import pandas as pd
-import requests
+import pandas as pd  # noqa: E402
+import requests  # noqa: E402
+from google.cloud import bigquery  # noqa: E402
 
-from app.core.bq_client import (
+from app.core.bq_client import (  # noqa: E402
     DEFAULT_ACCOUNT as _BQ_DEFAULT_ACCOUNT,
+)
+from app.core.bq_client import (  # noqa: E402
     make_bq_client as _core_make_bq_client,
+)
+from app.core.bq_client import (  # noqa: E402
     resolve_gcp_account,
     validate_bq_table_path,
 )
-from app.core.priority_scoring import calculate_restaurant_priority
+from app.core.priority_scoring import calculate_restaurant_priority  # noqa: E402
 
 DEFAULT_PROJECT = "filipegracio-ai-learning"
 DEFAULT_TABLE = "filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master"
@@ -86,7 +91,7 @@ AREA_BY_POSTCODE_PREFIX = {
 }
 
 
-def safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+def safe_float(val: Any, default: float | None = None) -> float | None:
     try:
         if val is None or (isinstance(val, float) and pd.isna(val)):
             return default
@@ -100,7 +105,7 @@ def safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
 
 def safe_int(val: Any, default: int = 0) -> int:
     f = safe_float(val, None)
-    return int(round(f)) if f is not None else default
+    return round(f) if f is not None else default
 
 
 def safe_str(val: Any) -> str:
@@ -120,7 +125,7 @@ def parse_hhmm(hhmm: str) -> int:
     return h * 60 + mn
 
 
-def extract_cid(url: Optional[str]) -> str:
+def extract_cid(url: str | None) -> str:
     m = re.search(r"cid=(\d+)", safe_str(url))
     return m.group(1) if m else ""
 
@@ -157,7 +162,7 @@ def format_24h_hours(hours_text: str, fit: str) -> str:
     if "open 24 hours" in hours_text.lower():
         return "Open 24 hours"
 
-    s = hours_text.replace("\u202f", " ").replace("\u2009", " ").replace("–", "-").strip()
+    s = hours_text.replace("\u202f", " ").replace("\u2009", " ").replace("–", "-").strip()  # noqa: RUF001
     parts = [p.strip() for p in s.split(",")]
     formatted = []
     for part in parts:
@@ -173,7 +178,7 @@ def format_24h_hours(hours_text: str, fit: str) -> str:
             h1_i, h2_i = int(h1), int(h2)
             t1 = (0 if h1_i == 12 else h1_i) if ap1 == "AM" else (12 if h1_i == 12 else h1_i + 12)
             t2 = (0 if h2_i == 12 else h2_i) if ap2 == "AM" else (12 if h2_i == 12 else h2_i + 12)
-            formatted.append(f"{t1:02d}:{int(m1):02d}–{t2:02d}:{int(m2):02d}")
+            formatted.append(f"{t1:02d}:{int(m1):02d}–{t2:02d}:{int(m2):02d}")  # noqa: RUF001
         else:
             formatted.append(part)
     if fit == "opens_late":
@@ -181,7 +186,7 @@ def format_24h_hours(hours_text: str, fit: str) -> str:
     return ", ".join(formatted)
 
 
-def _extract_day_text(weekday_descs: List[str], day_idx: int) -> str:
+def _extract_day_text(weekday_descs: list[str], day_idx: int) -> str:
     day_name = DAY_CANONICAL[day_idx][0].lower()
     for line in weekday_descs or []:
         if line.lower().startswith(day_name):
@@ -189,8 +194,8 @@ def _extract_day_text(weekday_descs: List[str], day_idx: int) -> str:
     return ""
 
 
-def _extract_day_intervals(periods: List[dict], day_idx: int) -> List[Tuple[int, int]]:
-    intervals: List[Tuple[int, int]] = []
+def _extract_day_intervals(periods: list[dict], day_idx: int) -> list[tuple[int, int]]:
+    intervals: list[tuple[int, int]] = []
     for p in periods or []:
         op = p.get("open") or {}
         cl = p.get("close") or {}
@@ -208,13 +213,13 @@ def _extract_day_intervals(periods: List[dict], day_idx: int) -> List[Tuple[int,
 
 
 def parse_day_fit(
-    periods: List[dict],
-    weekday_descs: List[str],
+    periods: list[dict],
+    weekday_descs: list[str],
     day_idx: int,
     start_min: int,
     end_min: int,
     late_grace_min: int = 30,
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Check whether a venue fits ``[start_min, end_min]`` on ``day_idx`` (0=Sun..6=Sat)."""
     day_text = _extract_day_text(weekday_descs, day_idx)
     if not periods and not day_text:
@@ -237,11 +242,11 @@ def parse_day_fit(
 
 
 def assign_pareto_layers(
-    rows: List[Dict[str, Any]],
+    rows: list[dict[str, Any]],
     x_key: str = "pred",
     y_key: str = "voi",
     max_layers: int = 3,
-) -> List[int]:
+) -> list[int]:
     """Assign 1-indexed Pareto dominance layers maximizing both `x_key` and `y_key`."""
     n = len(rows)
     layers = [0] * n
@@ -286,7 +291,7 @@ def make_bq_client(project_id: str, account: str) -> bigquery.Client:
 def get_maps_key(project_id: str, account: str) -> str:
     acct = resolve_gcp_account(account)
     gcloud_bin = shutil.which("gcloud") or "gcloud"
-    return subprocess.check_output(
+    return subprocess.check_output(  # noqa: S603
         [
             gcloud_bin, "secrets", "versions", "access", "latest",
             "--secret=maps-key", f"--project={project_id}",
@@ -297,12 +302,12 @@ def get_maps_key(project_id: str, account: str) -> str:
 
 
 def fetch_places_live(
-    row: Dict[str, Any],
+    row: dict[str, Any],
     api_key: str,
     day_idx: int,
     start_min: int,
     end_min: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     url = "https://places.googleapis.com/v1/places:searchText"
     headers = {
         "Content-Type": "application/json",
@@ -360,8 +365,8 @@ def fetch_places_live(
 
 
 def render_pareto_html(
-    rich_arrays: List[List[Any]],
-    bg_arrays: List[List[Any]],
+    rich_arrays: list[list[Any]],
+    bg_arrays: list[list[Any]],
     day_idx: int,
     min_pred: float,
     max_dist: int,
@@ -392,15 +397,19 @@ def validate_html_js(html: str) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
             tf.write(scripts[0])
             js_path = tf.name
-        proc = subprocess.run(["node", "--check", js_path], capture_output=True, text=True)
-        os.unlink(js_path)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Generated JS syntax error:\n{proc.stderr}")
+        node_bin = shutil.which("node")
+        if node_bin is not None:
+            proc = subprocess.run([node_bin, "--check", js_path], capture_output=True, text=True)  # noqa: S603
+            os.unlink(js_path)
+            if proc.returncode != 0:
+                raise RuntimeError(f"Generated JS syntax error:\n{proc.stderr}")
+        else:
+            os.unlink(js_path)
     except FileNotFoundError:
         pass  # node not installed; skip runtime syntax check
 
 
-def _load_active_candidates(args: argparse.Namespace) -> List[Dict[str, Any]]:
+def _load_active_candidates(args: argparse.Namespace) -> list[dict[str, Any]]:
     table = validate_bq_table_path(args.table)
     client = make_bq_client(args.project, args.account)
     query = f"""
@@ -418,7 +427,7 @@ def _load_active_candidates(args: argparse.Namespace) -> List[Dict[str, Any]]:
       ROUND(ST_DISTANCE(ST_GEOGPOINT(longitude, latitude),
             ST_GEOGPOINT({args.anchor_lon}, {args.anchor_lat})) / 1000.0, 1) AS dist_km
     FROM `{table}`
-    """
+    """  # noqa: S608
     df_all = client.query(query, job_config=bigquery.QueryJobConfig(labels=BQ_LABELS)).to_dataframe()
     vis_df = df_all[df_all["rating_source"].fillna("").str.strip().str.lower() == "visited"]
     vis_urls = set(vis_df["maps_url"].dropna().astype(str))
@@ -428,16 +437,16 @@ def _load_active_candidates(args: argparse.Namespace) -> List[Dict[str, Any]]:
     df_act = calculate_restaurant_priority(df_act, anchor_lat=args.anchor_lat, anchor_lon=args.anchor_lon)
     df_act["dist_km"] = df_act["dist_km"].fillna(df_act["distance_km"].round(1))
     cand = df_act[
-        (df_act["in_scope"] == True)
+        df_act["in_scope"].fillna(False).astype(bool)
         & (df_act["user_rating"].isna())
-        & (df_act["pillar_is_sit_down"] == True)
+        & df_act["pillar_is_sit_down"].fillna(False).astype(bool)
         & (df_act["pillar_establishment_type"] == "RESTAURANT_DINING")
         & (df_act["business_status"].isna() | (df_act["business_status"] == "OPERATIONAL"))
         & (df_act["predicted_user_rating"].notna())
         & (df_act["predicted_user_rating"] > args.min_pred)
     ].copy().sort_values(["visit_voi_score", "predicted_user_rating", "match_score"], ascending=False)
 
-    records: List[Dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
     seen_keys = set()
     dist_cap = max(20.0, args.max_dist + 6.0)
     for _, r in cand.iterrows():
@@ -480,8 +489,8 @@ def _load_active_candidates(args: argparse.Namespace) -> List[Dict[str, Any]]:
     return records
 
 
-def _load_places_cache(cache_path: Optional[str]) -> Dict[str, Dict[str, Any]]:
-    places_cache: Dict[str, Dict[str, Any]] = {}
+def _load_places_cache(cache_path: str | None) -> dict[str, dict[str, Any]]:
+    places_cache: dict[str, dict[str, Any]] = {}
     if not cache_path or not Path(cache_path).exists():
         return places_cache
     raw_cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
@@ -509,18 +518,18 @@ def _load_places_cache(cache_path: Optional[str]) -> Dict[str, Dict[str, Any]]:
 
 
 def _apply_places_verification(
-    records: List[Dict[str, Any]],
+    records: list[dict[str, Any]],
     args: argparse.Namespace,
     day_idx: int,
     start_min: int,
     end_min: int,
-) -> Tuple[List[Dict[str, Any]], List[str]]:
+) -> tuple[list[dict[str, Any]], list[str]]:
     places_cache = _load_places_cache(args.places_cache)
     pre_layers = assign_pareto_layers(records, max_layers=4)
     check_ids = (
         {r["fhrsid"] for r in records[: args.places_pool]}
         | {r["fhrsid"] for r in sorted(records, key=lambda x: (-x["pred"], -x["voi"]))[:60]}
-        | {r["fhrsid"] for r, lay in zip(records, pre_layers) if lay > 0}
+        | {r["fhrsid"] for r, lay in zip(records, pre_layers, strict=True) if lay > 0}
     )
     to_fetch = []
     for r in records:
@@ -545,9 +554,9 @@ def _apply_places_verification(
     return active, closed_dropped
 
 
-def _partition_pareto_arrays(records: List[Dict[str, Any]]) -> Tuple[List[List[Any]], List[List[Any]], int]:
+def _partition_pareto_arrays(records: list[dict[str, Any]]) -> tuple[list[list[Any]], list[list[Any]], int]:
     all_layers = assign_pareto_layers(records, max_layers=3)
-    for r, lay in zip(records, all_layers):
+    for r, lay in zip(records, all_layers, strict=True):
         r["pareto_all_layer"] = lay
         r["day_open"] = r["day_fit"] in ("open_window", "opens_late")
         r["day_hours_fmt"] = format_24h_hours(r["day_hours_raw"], r["day_fit"])
@@ -555,11 +564,11 @@ def _partition_pareto_arrays(records: List[Dict[str, Any]]) -> Tuple[List[List[A
 
     day_open_idx = [i for i, r in enumerate(records) if r["day_open"]]
     day_layers = assign_pareto_layers([records[i] for i in day_open_idx], max_layers=3)
-    for idx, lay in zip(day_open_idx, day_layers):
+    for idx, lay in zip(day_open_idx, day_layers, strict=True):
         records[idx]["pareto_day_layer"] = lay
 
-    rich_arrays: List[List[Any]] = []
-    bg_arrays: List[List[Any]] = []
+    rich_arrays: list[list[Any]] = []
+    bg_arrays: list[list[Any]] = []
     for r in records:
         if r["day_open"] or (r["voi"] > 0 and (r["voi"] >= 58.0 or r["pred"] >= 4.20 or r["pareto_all_layer"] > 0)):
             rich_arrays.append([
@@ -583,7 +592,7 @@ def _partition_pareto_arrays(records: List[Dict[str, Any]]) -> Tuple[List[List[A
     return rich_arrays, bg_arrays, len(day_open_idx)
 
 
-def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
+def build_shortlist(args: argparse.Namespace) -> dict[str, Any]:
     day_key = args.day.strip().lower()
     if day_key not in DAY_TO_PLACES_IDX:
         raise ValueError(f"Unsupported --day {args.day!r}; use monday..sunday")
@@ -600,7 +609,7 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
         bg_arrays=bg_arrays,
         day_idx=day_idx,
         min_pred=args.min_pred,
-        max_dist=int(round(args.max_dist)),
+        max_dist=round(args.max_dist),
     )
     validate_html_js(html)
 
@@ -612,7 +621,7 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
     day_open_within_dist = [r for r in records if r["day_open"] and r["dist_km"] <= args.max_dist]
     summary = {
         "day": DAY_CANONICAL[day_idx][0],
-        "window": f"{args.start}–{args.end}",
+        "window": f"{args.start}–{args.end}",  # noqa: RUF001
         "min_pred": args.min_pred,
         "max_dist": args.max_dist,
         "total_active_candidates": len(records),
@@ -636,7 +645,7 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
     return summary
 
 
-def _merge_places_meta(rec: Dict[str, Any], lv: Dict[str, Any]) -> None:
+def _merge_places_meta(rec: dict[str, Any], lv: dict[str, Any]) -> None:
     if not lv:
         return
     rec["live_status"] = lv.get("live_status")
@@ -652,7 +661,7 @@ def _merge_places_meta(rec: Dict[str, Any], lv: Dict[str, Any]) -> None:
         rec["maps_reviews"] = safe_int(lv["live_reviews"], 0)
 
 
-def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build live-verified restaurant shortlist and interactive Pareto frontier HTML."
     )
@@ -674,7 +683,7 @@ def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
     return parser.parse_args(list(argv) if argv is not None else None)
 
 
-def main(argv: Optional[Iterable[str]] = None) -> int:
+def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     summary = build_shortlist(args)
     print(

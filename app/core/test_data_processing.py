@@ -1,19 +1,21 @@
-import unittest # Changed from pytest to unittest for consistency with TestAppendToBigQuery
-from unittest.mock import MagicMock, patch
+import unittest  # Changed from pytest to unittest for consistency with TestAppendToBigQuery
+from typing import Any
+from unittest.mock import patch
+
+import pandas as pd
+
 from app.services.bq_ingest import ORIGINAL_COLUMNS_TO_KEEP
 from app.services.fsa_ingest import process_and_update_master_data
-from datetime import datetime
-import pandas as pd # Added for potential pd.NA usage if needed by tested functions directly
-import io
+
 
 # --- Tests for process_and_update_master_data (modified) ---
 class TestProcessAndUpdateMasterData(unittest.TestCase):
     def test_no_new_restaurants(self):
         master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'FHRSID': "1", 'name': 'A'}]}}} # FHRSID is string
-        
+
         new_restaurants, message = process_and_update_master_data(master_data, api_data)
-        
+
         self.assertEqual(len(new_restaurants), 0)
         self.assertIn("No new restaurant records identified", message)
 
@@ -101,7 +103,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
     def test_add_new_restaurants_and_fields_initialization(self):
                 # Setup mock for datetime.now().strftime()
                 mock_datetime_str = "2023-10-26"
-            
+
                 master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # Existing record
                 # Define API data with one existing and two new restaurants
                 # These can have extra fields not in ORIGINAL_COLUMNS_TO_KEEP
@@ -118,23 +120,23 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
                     # Missing AddressLine1, PostCode, LocalAuthorityName from ORIGINAL_COLUMNS_TO_KEEP
                     'RatingDate': "2023-01-01" # This field is not in ORIGINAL_COLUMNS_TO_KEEP
                 }
-            
+
                 api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [
                     api_restaurant_1_existing,
                     api_restaurant_2_new,
                     api_restaurant_3_new
                 ]}}}
-            
+
                 new_restaurants, message = process_and_update_master_data(master_data, api_data, today_date=mock_datetime_str)
-            
+
                 self.assertEqual(len(new_restaurants), 2)
                 self.assertIn("Identified 2 unique new restaurant", message)
-            
+
                 # Check properties of the new restaurants
                 for r_new in new_restaurants:
                     self.assertEqual(set(r_new.keys()), set(ORIGINAL_COLUMNS_TO_KEEP))
                     self.assertEqual(r_new['first_seen'], mock_datetime_str)
-                    
+
                     if r_new['FHRSID'] == "2": # api_restaurant_2_new
                         self.assertEqual(r_new['BusinessName'], 'Cafe Terra')
                         self.assertEqual(r_new['RatingValue'], '5')
@@ -155,7 +157,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
                         self.assertIsNone(r_new.get('AddressLine3'))
                         self.assertIsNone(r_new.get('PostCode'))
                         self.assertIsNone(r_new.get('LocalAuthorityName'))
-        
+
                     # Assert that fields NOT in ORIGINAL_COLUMNS_TO_KEEP are absent
                     self.assertNotIn('Scores', r_new)
                     self.assertNotIn('Geocode', r_new)
@@ -172,15 +174,15 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
             'ExtraField': 'This will be dropped'
         }
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [api_restaurant]}}}
-    
+
         mock_date_str = "mock_date_value"
         new_restaurants, message = process_and_update_master_data(master_data, api_data, today_date=mock_date_str)
-    
+
         self.assertEqual(len(new_restaurants), 1)
         self.assertIn("Identified 1 unique new restaurant", message)
-    
+
         r_new = new_restaurants[0]
-        
+
         self.assertEqual(set(r_new.keys()), set(ORIGINAL_COLUMNS_TO_KEEP))
         self.assertEqual(r_new['FHRSID'], "1")
         self.assertEqual(r_new['BusinessName'], 'Solo Cafe')
@@ -232,7 +234,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
             """
             mock_date_str = "2023-10-27"
             master_data = []
-        
+
             api_est_int_fhrsid = {
                 'FHRSID': 123, 'BusinessName': 'Testaurant Int',
                 'RatingValue': 'Good', 'LocalAuthorityName': 'LA1', 'NewRatingPending': 'false',
@@ -245,11 +247,11 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
                 'AnotherExtra': 'also dropped'
             }
             api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [api_est_int_fhrsid, api_est_str_fhrsid]}}}
-        
+
             new_restaurants, message = process_and_update_master_data(master_data, api_data, today_date=mock_date_str)
             self.assertEqual(len(new_restaurants), 2)
             self.assertIn("Identified 2 unique new restaurant", message)
-        
+
             for r_new in new_restaurants:
                 self.assertEqual(set(r_new.keys()), set(ORIGINAL_COLUMNS_TO_KEEP))
                 self.assertIsInstance(r_new['FHRSID'], str)
@@ -309,7 +311,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
             {'FHRSID': None, 'BusinessName': 'None FHRSID Master', 'AddressLine1': 'Addr Master 5'}
         ]
 
-        api_establishments = [
+        api_establishments: list[dict[str, Any]] = [
             {'FHRSID': "0123", 'BusinessName': 'Integer API Dup', 'AddressLine1': 'Addr API 1'},
             {'FHRSID': "456", 'BusinessName': 'Canonical String API Dup', 'AddressLine1': 'Addr API 2'},
             {'FHRSID': "ABC", 'BusinessName': 'NonNumeric API Dup', 'AddressLine1': 'Addr API 3'},
@@ -345,7 +347,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
             {'fhrsid': "ABC", 'BusinessName': 'BQ NonNumeric Old'}
         ]
 
-        api_establishments = [
+        api_establishments: list[dict[str, Any]] = [
             {'FHRSID': "123", 'BusinessName': 'API Cafe Update', 'RatingValue': '3', 'NewRatingPending': 'false',
              'AddressLine1': 'Addr1', 'AddressLine2': None, 'AddressLine3': None, 'PostCode': 'PC1',
              'LocalAuthorityName': 'LA1'},
@@ -394,7 +396,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         }
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [api_est]}}}
 
-        new_restaurants, message = process_and_update_master_data(master_data, api_data)
+        new_restaurants, _message = process_and_update_master_data(master_data, api_data)
         self.assertEqual(len(new_restaurants), 1)
         r_new = new_restaurants[0]
         self.assertNotIn('Maps Link', r_new)
@@ -406,25 +408,25 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         """
         mock_date_str = "2023-10-27"
         mock_datetime.now.return_value.strftime.return_value = mock_date_str
-        
+
         # Master data has 'AbC' and ' XyZ '
         master_data = [
-            {'FHRSID': "AbC", 'BusinessName': 'Cafe Alpha'}, 
+            {'FHRSID': "AbC", 'BusinessName': 'Cafe Alpha'},
             {'FHRSID': " XyZ ", 'BusinessName': 'Cafe Beta'}
         ]
 
         # API data has 'abc' (lowercase) and 'XyZ' (stripped)
         # Both should be identified as existing and NOT added.
-        api_est1 = {'FHRSID': "abc", 'BusinessName': 'Cafe Alpha API'} 
+        api_est1 = {'FHRSID': "abc", 'BusinessName': 'Cafe Alpha API'}
         api_est2 = {'FHRSID': "XyZ", 'BusinessName': 'Cafe Beta API'}
-        
+
         # Also add a genuinely new one 'NewID'
         api_est3 = {'FHRSID': "NewID", 'BusinessName': 'Cafe Gamma'}
 
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [api_est1, api_est2, api_est3]}}}
 
-        new_restaurants, message = process_and_update_master_data(master_data, api_data)
-        
+        new_restaurants, _message = process_and_update_master_data(master_data, api_data)
+
         # Should only contain 'NewID' (normalized to 'newid')
         self.assertEqual(len(new_restaurants), 1)
         self.assertEqual(new_restaurants[0]['FHRSID'], "newid")
@@ -460,7 +462,10 @@ class TestPlausibleConflictScore(unittest.TestCase):
         self.assertGreater(scores.iloc[0], 40.0)
 
     def test_non_sit_down_and_non_restaurant_dining_are_zeroed(self):
-        from app.core.data_processing import compute_active_learning_voi_scores, compute_plausible_conflict_score
+        from app.core.data_processing import (
+            compute_active_learning_voi_scores,
+            compute_plausible_conflict_score,
+        )
 
         df = pd.DataFrame([
             {
@@ -645,7 +650,7 @@ class TestPlausibleConflictScore(unittest.TestCase):
             }
         }
         res_default = process_and_update_master_data(master_data, api_data, today_date="2026-10-12")
-        new_recs, msg = res_default
+        new_recs, _msg = res_default
         self.assertEqual(len(new_recs), 1)
         self.assertEqual(new_recs[0]["FHRSID"], "200")
         self.assertEqual(res_default.seen_ids, {"100", "200"})

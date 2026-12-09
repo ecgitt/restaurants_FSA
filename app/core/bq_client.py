@@ -10,13 +10,14 @@ Authentication is split cleanly by execution surface:
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import re
 import shutil
 import subprocess
 import threading
 import time
-from typing import Any, Optional
+from typing import Any
 
 from google.cloud import bigquery
 from google.oauth2 import credentials as oauth2_credentials
@@ -28,6 +29,7 @@ DEFAULT_MODEL_NAME = "restaurant_preference_model"
 DEFAULT_ACCOUNT = "admin@filipegracio.altostrat.com"
 ALLOWED_ACCOUNT_DOMAIN = "@filipegracio.altostrat.com"
 DEFAULT_JOB_TIMEOUT_SECONDS = 240.0
+logger = logging.getLogger(__name__)
 
 _FORBIDDEN_PROJECT_ID = "filipegracio-" + "genai"
 _IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -71,15 +73,15 @@ def validate_bq_table_path(table_path: str) -> str:
     return cleaned
 
 
-def to_utc_datetime(val: Any) -> Optional[datetime.datetime]:
+def to_utc_datetime(val: Any) -> datetime.datetime | None:
     """Normalize a datetime or ISO-8601 string to timezone-aware UTC."""
     if val is None:
         return None
     if isinstance(val, datetime.datetime):
         return (
-            val.replace(tzinfo=datetime.timezone.utc)
+            val.replace(tzinfo=datetime.UTC)
             if val.tzinfo is None
-            else val.astimezone(datetime.timezone.utc)
+            else val.astimezone(datetime.UTC)
         )
     if isinstance(val, str):
         stripped = val.strip()
@@ -88,9 +90,9 @@ def to_utc_datetime(val: Any) -> Optional[datetime.datetime]:
         try:
             parsed = datetime.datetime.fromisoformat(stripped.replace("Z", "+00:00"))
             return (
-                parsed.replace(tzinfo=datetime.timezone.utc)
+                parsed.replace(tzinfo=datetime.UTC)
                 if parsed.tzinfo is None
-                else parsed.astimezone(datetime.timezone.utc)
+                else parsed.astimezone(datetime.UTC)
             )
         except ValueError:
             return None
@@ -104,12 +106,12 @@ def wait_for_job(job: Any, timeout: float = DEFAULT_JOB_TIMEOUT_SECONDS) -> Any:
     except Exception:
         try:
             job.cancel()
-        except Exception:
-            pass
+        except Exception as cancel_exc:
+            logger.debug("Ignoring BigQuery job cancel failure during error handling: %s", cancel_exc)
         raise
 
 
-def resolve_gcp_account(account: Optional[str] = None) -> str:
+def resolve_gcp_account(account: str | None = None) -> str:
     """Return an explicit ``@filipegracio.altostrat.com`` account email."""
     resolved = (account or os.environ.get("GCP_ACCOUNT") or DEFAULT_ACCOUNT).strip()
     if not resolved.lower().endswith(ALLOWED_ACCOUNT_DOMAIN):
@@ -149,7 +151,7 @@ def get_gcloud_access_token(account: str) -> str:
             f"{metrics_env} datacloud.jetski".strip()
         )
 
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603
         [gcloud_bin, "auth", "print-access-token", f"--account={resolved_account}"],
         capture_output=True,
         text=True,
@@ -176,8 +178,8 @@ def is_cloud_run_runtime() -> bool:
 def make_bq_client(
     project_id: str = DEFAULT_PROJECT_ID,
     *,
-    account: Optional[str] = None,
-    location: Optional[str] = None,
+    account: str | None = None,
+    location: str | None = None,
     client_cls: Any = None,
 ) -> bigquery.Client:
     """Construct a BigQuery client isolated to ``filipegracio-ai-learning``.

@@ -7,26 +7,27 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import math
 import os
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, overload
 
 import numpy as np
 import pandas as pd
 
 _OUTCODES_JSON_PATH = os.path.join(os.path.dirname(__file__), "london_outcodes.json")
-LONDON_OUTCODE_CENTROIDS: Dict[str, Tuple[float, float]] = {}
+LONDON_OUTCODE_CENTROIDS: dict[str, tuple[float, float]] = {}
 
 if os.path.exists(_OUTCODES_JSON_PATH):
     try:
-        with open(_OUTCODES_JSON_PATH, "r", encoding="utf-8") as _f:
+        with open(_OUTCODES_JSON_PATH, encoding="utf-8") as _f:
             _raw_coords = json.load(_f)
             LONDON_OUTCODE_CENTROIDS = {
                 k.upper(): (float(v[0]), float(v[1])) for k, v in _raw_coords.items()
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Failed to load london_outcodes.json: %s", exc)
 
 if not LONDON_OUTCODE_CENTROIDS:
     LONDON_OUTCODE_CENTROIDS = {
@@ -59,7 +60,7 @@ if not LONDON_OUTCODE_CENTROIDS:
 
 UNKNOWN_OUTCODE = "UNKNOWN"
 
-_OUTCODE_PREFIXES_LONGEST_FIRST: Tuple[str, ...] = tuple(
+_OUTCODE_PREFIXES_LONGEST_FIRST: tuple[str, ...] = tuple(
     sorted(LONDON_OUTCODE_CENTROIDS.keys(), key=len, reverse=True)
 )
 
@@ -78,7 +79,7 @@ def first_present(row: Any, *keys: str) -> Any:
     return None
 
 
-def extract_outcode(postcode_str: str) -> str:
+def extract_outcode(postcode_str: Any) -> str:
     """Extract the UK outcode (e.g. 'SW4 7UL' -> 'SW4'), or ``UNKNOWN_OUTCODE``."""
     if postcode_str is None or (not isinstance(postcode_str, str) and pd.isna(postcode_str)):
         return UNKNOWN_OUTCODE
@@ -112,7 +113,7 @@ def haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) ->
     return round(r * c, 2)
 
 
-def lookup_outcode_coordinates(outcode: str) -> Optional[Tuple[float, float]]:
+def lookup_outcode_coordinates(outcode: str) -> tuple[float, float] | None:
     """Centroid ``(lat, lon)`` for a UK outcode or postcode, or ``None`` if unknown."""
     if outcode is None or (not isinstance(outcode, str) and pd.isna(outcode)):
         return None
@@ -130,7 +131,7 @@ def lookup_outcode_coordinates(outcode: str) -> Optional[Tuple[float, float]]:
     return None
 
 
-def get_outcode_coordinates(outcode: str) -> Tuple[float, float]:
+def get_outcode_coordinates(outcode: str) -> tuple[float, float]:
     """Centroid ``(lat, lon)`` for an anchor outcode, defaulting to SW16."""
     return lookup_outcode_coordinates(outcode) or LONDON_OUTCODE_CENTROIDS.get(
         "SW16", (51.4212, -0.1292)
@@ -209,7 +210,7 @@ def _scope_score(in_scope: Any) -> float:
     return 50.0
 
 
-def compute_active_learning_voi_scores(df: pd.DataFrame) -> Tuple[pd.Series, pd.Series]:
+def compute_active_learning_voi_scores(df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
     """Compute decision-theoretic Active Learning Value-of-Information scores (0-100):
     ``(desk_voi_score, visit_voi_score)``."""
     if df is None or df.empty:
@@ -353,13 +354,33 @@ def compute_plausible_conflict_score(df: pd.DataFrame) -> pd.Series:
     return desk_voi
 
 
+@overload
+def calculate_restaurant_priority(
+    df: None,
+    anchor_lat: Any = None,
+    anchor_lon: Any = None,
+    weights: dict[str, float] | None = None,
+    today_date: datetime.date | None = None,
+) -> None: ...
+
+
+@overload
 def calculate_restaurant_priority(
     df: pd.DataFrame,
-    anchor_lat: Optional[float] = None,
-    anchor_lon: Optional[float] = None,
-    weights: Optional[Dict[str, float]] = None,
-    today_date: Optional[datetime.date] = None,
-) -> pd.DataFrame:
+    anchor_lat: Any = None,
+    anchor_lon: Any = None,
+    weights: dict[str, float] | None = None,
+    today_date: datetime.date | None = None,
+) -> pd.DataFrame: ...
+
+
+def calculate_restaurant_priority(
+    df: pd.DataFrame | None,
+    anchor_lat: Any = None,
+    anchor_lon: Any = None,
+    weights: dict[str, float] | None = None,
+    today_date: datetime.date | None = None,
+) -> pd.DataFrame | None:
     """Compute distance, proximity score, staleness score, Maps prior, priority, and VoI scores."""
     if df is None or df.empty:
         return df

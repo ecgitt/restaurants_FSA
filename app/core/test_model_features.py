@@ -216,8 +216,8 @@ class TestTrainServeParity(unittest.TestCase):
     """The test CLAUDE.md says does not exist."""
 
     def test_training_and_prediction_select_the_same_features(self):
-        from app.services.ml_prediction import build_prediction_input_select
         from app.services.bqml_training import build_training_select
+        from app.services.ml_prediction import build_prediction_input_select
 
         training_tree = build_training_select('p', 'd', 'p.d.t', model_family='boosted_tree')
         training_linear = build_training_select('p', 'd', 'p.d.t', model_family='linear_reg')
@@ -234,8 +234,8 @@ class TestTrainServeParity(unittest.TestCase):
     def test_neither_carries_a_hand_written_pillar_path(self):
         """A second copy reintroduced by hand would pass the parity test above
         only if it were added to both -- this catches it in either."""
-        from app.services.ml_prediction import build_prediction_input_select
         from app.services.bqml_training import build_training_select
+        from app.services.ml_prediction import build_prediction_input_select
 
         for sql in (build_training_select('p', 'd', 'p.d.t', model_family='boosted_tree'),
                     build_training_select('p', 'd', 'p.d.t', model_family='linear_reg'),

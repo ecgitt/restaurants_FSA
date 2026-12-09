@@ -55,7 +55,7 @@ def test_templates_render(template):
     rendering, so it is stripped before the check rather than exempting the
     whole template -- a stray brace elsewhere in the merge still fails.
     """
-    rendered = template.format(**{name: 'x' for name in _placeholders(template)})
+    rendered = template.format(**dict.fromkeys(_placeholders(template), 'x'))
     assert '{' not in rendered.replace("'''", "").replace(sql_json_object_regex(), "")
 
 

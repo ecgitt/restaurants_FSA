@@ -1,17 +1,18 @@
 """FSA establishment liveness probing, delisting, and supersession reconciliation."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import logging
 import math
 import threading
 import time
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
 
-from google.cloud import bigquery
 import requests
+from google.cloud import bigquery
 
 from app.core.bq_client import make_bq_client, wait_for_job
 from app.core.pillar_schema import PILLAR_FIELDS
@@ -31,7 +32,7 @@ FSA_HEADERS = {
 MAX_SUPERSESSION_DISTANCE_M = 100.0
 _SCOPE_CHUNK_SIZE = 500
 
-CARRY_OVER_NULL_ONLY_COLUMNS: Tuple[str, ...] = (
+CARRY_OVER_NULL_ONLY_COLUMNS: tuple[str, ...] = (
     "user_rating_10pt_backup",
     "user_rating_7pt_backup",
     "gemini_insights_structured",
@@ -47,7 +48,8 @@ CARRY_OVER_NULL_ONLY_COLUMNS: Tuple[str, ...] = (
     "maps_lookup_at",
     "latitude",
     "longitude",
-) + tuple(f.column for f in PILLAR_FIELDS)
+    *(f.column for f in PILLAR_FIELDS),
+)
 
 _STAGING_SCHEMA = [
     bigquery.SchemaField("fhrsid", "STRING"),
@@ -80,11 +82,11 @@ def _sql_literal(val: Any) -> str:
 
 
 def haversine_meters(
-    lat1: Optional[float],
-    lon1: Optional[float],
-    lat2: Optional[float],
-    lon2: Optional[float],
-) -> Optional[float]:
+    lat1: float | None,
+    lon1: float | None,
+    lat2: float | None,
+    lon2: float | None,
+) -> float | None:
     """Compute great-circle distance in meters between two WGS84 coordinates."""
     if lat1 is None or lon1 is None or lat2 is None or lon2 is None:
         return None
@@ -102,19 +104,19 @@ def haversine_meters(
     return 2.0 * 6371000.0 * math.asin(math.sqrt(min(1.0, max(0.0, a))))
 
 
-def _clean_str(val: Any) -> Optional[str]:
+def _clean_str(val: Any) -> str | None:
     if val is None:
         return None
     s = str(val).strip()
     return s if s else None
 
 
-def _parse_active_probe_payload(fid: str, data: Any) -> Dict[str, Any]:
+def _parse_active_probe_payload(fid: str, data: Any) -> dict[str, Any]:
     is_dict = isinstance(data, dict)
     lat_val, lon_val = extract_fsa_coordinates(data) if is_dict else (None, None)
     nrp_raw = data.get("NewRatingPending") if is_dict else None
     if isinstance(nrp_raw, str):
-        nrp_val: Optional[bool] = nrp_raw.strip().lower() == "true"
+        nrp_val: bool | None = nrp_raw.strip().lower() == "true"
     elif isinstance(nrp_raw, bool):
         nrp_val = nrp_raw
     else:
@@ -138,10 +140,10 @@ def _parse_active_probe_payload(fid: str, data: Any) -> Dict[str, Any]:
 
 def _probe_result_stub(
     fid: str,
-    status_code: Optional[int],
-    fsa_status: Optional[str],
-    error: Optional[str],
-) -> Dict[str, Any]:
+    status_code: int | None,
+    fsa_status: str | None,
+    error: str | None,
+) -> dict[str, Any]:
     return {
         "fhrsid": fid,
         "status_code": status_code,
@@ -161,17 +163,17 @@ def _probe_result_stub(
 
 def probe_establishment(
     fhrsid: str,
-    session: Optional[requests.Session] = None,
+    session: requests.Session | None = None,
     retries: int = 3,
     backoff: float = 0.5,
     timeout: float = 10.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Probe a single FHRSID on the FSA API (``/Establishments/{id}``)."""
     fid = str(fhrsid).strip()
     url = FSA_ESTABLISHMENT_URL.format(fhrsid=fid)
     http = session or requests
-    last_error: Optional[str] = None
-    last_status: Optional[int] = None
+    last_error: str | None = None
+    last_status: int | None = None
 
     for attempt in range(max(1, retries)):
         try:
@@ -194,16 +196,16 @@ def probe_establishment(
 
 def probe_establishments(
     fhrsids: Sequence[str],
-    session: Optional[requests.Session] = None,
+    session: requests.Session | None = None,
     retries: int = 4,
     backoff: float = 1.0,
     timeout: float = 10.0,
     max_workers: int = 1,
     sleep_seconds: float = 0.2,
-) -> Dict[str, Dict[str, Any]]:
+) -> dict[str, dict[str, Any]]:
     """Probe a collection of FHRSIDs against the FSA API."""
     unique_ids = [str(fid).strip() for fid in dict.fromkeys(fhrsids) if str(fid).strip()]
-    results: Dict[str, Dict[str, Any]] = {}
+    results: dict[str, dict[str, Any]] = {}
     if not unique_ids:
         return results
 
@@ -224,7 +226,7 @@ def probe_establishments(
 
     tls = threading.local()
 
-    def _worker_probe(fid: str) -> Dict[str, Any]:
+    def _worker_probe(fid: str) -> dict[str, Any]:
         sess = getattr(tls, "session", None)
         if sess is None:
             sess = requests.Session()
@@ -249,7 +251,7 @@ def _norm_postcode(val: Any) -> str:
     return str(val or "").strip().upper()
 
 
-def _can_supersede(delisted_row: Dict[str, Any], active_row: Dict[str, Any]) -> Tuple[bool, float]:
+def _can_supersede(delisted_row: dict[str, Any], active_row: dict[str, Any]) -> tuple[bool, float]:
     if delisted_row.get("fsa_status") != "delisted" or active_row.get("fsa_status") != "active":
         return False, float("inf")
     if str(delisted_row.get("fhrsid")) == str(active_row.get("fhrsid")):
@@ -282,7 +284,7 @@ def _can_supersede(delisted_row: Dict[str, Any], active_row: Dict[str, Any]) -> 
     return False, float("inf")
 
 
-def _row_sort_key(row: Dict[str, Any]) -> Tuple[str, int, str]:
+def _row_sort_key(row: dict[str, Any]) -> tuple[str, int, str]:
     first_seen = str(row.get("first_seen") or "")
     fid_str = str(row.get("fhrsid") or "")
     try:
@@ -293,8 +295,8 @@ def _row_sort_key(row: Dict[str, Any]) -> Tuple[str, int, str]:
 
 
 def _apply_probe_statuses(
-    working: Dict[str, Dict[str, Any]],
-    probe_results: Dict[str, Dict[str, Any]],
+    working: dict[str, dict[str, Any]],
+    probe_results: dict[str, dict[str, Any]],
     today_str: str,
 ) -> None:
     refresh_cols = (
@@ -323,13 +325,13 @@ def _apply_probe_statuses(
                     r[col] = probe[col]
 
 
-def _resolve_supersession_links(working: Dict[str, Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+def _resolve_supersession_links(working: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     active_rows = [r for r in working.values() if r.get("fsa_status") == "active"]
     delisted_rows = [r for r in working.values() if r.get("fsa_status") == "delisted"]
-    superseded_by_target: Dict[str, List[Dict[str, Any]]] = {}
+    superseded_by_target: dict[str, list[dict[str, Any]]] = {}
 
     for d_row in delisted_rows:
-        candidates: List[Tuple[float, Tuple[str, int, str], Dict[str, Any]]] = []
+        candidates: list[tuple[float, tuple[str, int, str], dict[str, Any]]] = []
         for a_row in active_rows:
             ok, dist = _can_supersede(d_row, a_row)
             if ok:
@@ -350,7 +352,7 @@ def _is_field_empty(col: str, val: Any) -> bool:
     return val is None or (col == "gemini_insights_structured" and str(val).strip() == "")
 
 
-def _carry_over_single_target(a_row: Dict[str, Any], d_list: List[Dict[str, Any]]) -> None:
+def _carry_over_single_target(a_row: dict[str, Any], d_list: list[dict[str, Any]]) -> None:
     d_sorted = sorted(d_list, key=_row_sort_key, reverse=True)
     rated_d = [d for d in d_sorted if d.get("user_rating") is not None]
     if rated_d:
@@ -383,13 +385,13 @@ def _carry_over_single_target(a_row: Dict[str, Any], d_list: List[Dict[str, Any]
 
 
 def reconcile_in_memory(
-    rows: Iterable[Dict[str, Any]],
-    probe_results: Dict[str, Dict[str, Any]],
-    today: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    rows: Iterable[dict[str, Any]],
+    probe_results: dict[str, dict[str, Any]],
+    today: str | None = None,
+) -> list[dict[str, Any]]:
     """Apply probe liveness updates, supersession links, and carry-over in memory."""
     today_str = today or datetime.date.today().isoformat()
-    working: Dict[str, Dict[str, Any]] = {}
+    working: dict[str, dict[str, Any]] = {}
     for raw in rows:
         r = dict(raw)
         fid = str(r["fhrsid"])
@@ -420,7 +422,7 @@ def build_candidates_query(
     bq_path: str,
     only_duplicates: bool = False,
     only_non_standard_ratings: bool = False,
-    fhrsids: Optional[Sequence[str]] = None,
+    fhrsids: Sequence[str] | None = None,
 ) -> str:
     """Build SQL to select rows to probe for liveness."""
     if fhrsids:
@@ -434,7 +436,7 @@ def build_candidates_query(
           GROUP BY 1
           HAVING COUNT(*) > 1
         )
-        """
+        """  # noqa: S608
     elif only_non_standard_ratings:
         where_clause = """
         WHERE fsa_status IS DISTINCT FROM 'delisted'
@@ -448,11 +450,11 @@ def build_candidates_query(
     FROM `{bq_path}`
     {where_clause}
     ORDER BY businessname, postcode, first_seen, fhrsid
-    """
+    """  # noqa: S608
 
 
-def _probe_structs_sql(valid: Sequence[Dict[str, Any]], today_str: str) -> str:
-    structs: List[str] = []
+def _probe_structs_sql(valid: Sequence[dict[str, Any]], today_str: str) -> str:
+    structs: list[str] = []
     for p in valid:
         structs.append(
             "STRUCT("
@@ -476,7 +478,7 @@ def _probe_structs_sql(valid: Sequence[Dict[str, Any]], today_str: str) -> str:
 
 def build_staging_table_sql(
     staging_path: str,
-    probe_results: Sequence[Dict[str, Any]],
+    probe_results: Sequence[dict[str, Any]],
     today_str: str,
 ) -> str:
     """Build SQL to materialize a 1-day-expiring ``fsa_liveness_check`` staging table."""
@@ -500,7 +502,7 @@ def build_staging_table_sql(
           CAST(NULL AS FLOAT64) AS longitude,
           DATE('{today_str}') AS checked_at
         FROM (SELECT 1) WHERE FALSE
-        """
+        """  # noqa: S608
 
     unnest_body = _probe_structs_sql(valid, today_str)
     return f"""
@@ -509,12 +511,12 @@ def build_staging_table_sql(
     SELECT * FROM UNNEST([
       {unnest_body}
     ])
-    """
+    """  # noqa: S608
 
 
 def build_staging_insert_sql(
     staging_path: str,
-    probe_results: Sequence[Dict[str, Any]],
+    probe_results: Sequence[dict[str, Any]],
     today_str: str,
 ) -> str:
     """Build ``INSERT INTO`` SQL for subsequent staging chunks."""
@@ -525,7 +527,7 @@ def build_staging_insert_sql(
     SELECT * FROM UNNEST([
       {unnest_body}
     ])
-    """
+    """  # noqa: S608
 
 
 def build_liveness_merge_sql(bq_path: str, staging_path: str, today_str: str) -> str:
@@ -550,10 +552,10 @@ def build_liveness_merge_sql(bq_path: str, staging_path: str, today_str: str) ->
         postcode = COALESCE(S.postcode, T.postcode),
         ratingvalue = COALESCE(S.ratingvalue, T.ratingvalue),
         newratingpending = COALESCE(S.newratingpending, T.newratingpending)
-    """
+    """  # noqa: S608
 
 
-def build_link_superseded_sql(bq_path: str, new_ids: Optional[Sequence[str]] = None) -> str:
+def build_link_superseded_sql(bq_path: str, new_ids: Sequence[str] | None = None) -> str:
     """Build SQL that sets ``superseded_by`` on ``delisted`` rows matching an ``active`` row."""
     scope_clause = ""
     if new_ids:
@@ -620,10 +622,10 @@ def build_link_superseded_sql(bq_path: str, new_ids: Optional[Sequence[str]] = N
     ON T.fhrsid = S.delisted_fhrsid
     WHEN MATCHED AND T.superseded_by IS DISTINCT FROM S.active_fhrsid THEN
       UPDATE SET T.superseded_by = S.active_fhrsid
-    """
+    """  # noqa: S608
 
 
-def build_carry_over_sql(bq_path: str, new_ids: Optional[Sequence[str]] = None) -> str:
+def build_carry_over_sql(bq_path: str, new_ids: Sequence[str] | None = None) -> str:
     """Build SQL that carries user ratings and metadata from superseded rows to active rows."""
     scope_clause = ""
     if new_ids:
@@ -631,8 +633,8 @@ def build_carry_over_sql(bq_path: str, new_ids: Optional[Sequence[str]] = None) 
         if quoted:
             scope_clause = f"AND (D.superseded_by IN ({quoted}) OR D.fhrsid IN ({quoted}))"
 
-    agg_exprs: List[str] = []
-    set_exprs: List[str] = [
+    agg_exprs: list[str] = []
+    set_exprs: list[str] = [
         """user_rating = CASE
           WHEN T.user_rating IS NULL AND S.d_user_rating IS NOT NULL THEN S.d_user_rating
           WHEN T.user_rating IS NOT NULL AND S.d_user_rating IS NOT NULL
@@ -717,12 +719,12 @@ def build_carry_over_sql(bq_path: str, new_ids: Optional[Sequence[str]] = None) 
     WHEN MATCHED THEN
       UPDATE SET
         {set_sql}
-    """
+    """  # noqa: S608
 
 
 def print_reconciliation_report(
-    before_rows: Sequence[Dict[str, Any]],
-    after_rows: Sequence[Dict[str, Any]],
+    before_rows: Sequence[dict[str, Any]],
+    after_rows: Sequence[dict[str, Any]],
     mode_label: str,
 ) -> None:
     """Print before/after status counts and duplicate groups."""
@@ -743,12 +745,12 @@ def print_reconciliation_report(
         f"active={after_active}, delisted={after_delisted}, superseded={after_superseded}"
     )
 
-    orig_key_by_id: Dict[str, Tuple[str, str]] = {
+    orig_key_by_id: dict[str, tuple[str, str]] = {
         str(r.get("fhrsid")): (str(r.get("businessname") or ""), str(r.get("postcode") or ""))
         for r in before_rows
         if r.get("fhrsid") is not None
     }
-    groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in after_rows:
         fid = str(r.get("fhrsid"))
         key = orig_key_by_id.get(fid, (str(r.get("businessname") or ""), str(r.get("postcode") or "")))
@@ -786,7 +788,7 @@ def print_reconciliation_report(
 def _load_staging_via_temp_json(
     client: bigquery.Client,
     staging_path: str,
-    probes: Sequence[Dict[str, Any]],
+    probes: Sequence[dict[str, Any]],
     today_str: str,
 ) -> None:
     payload = [
@@ -808,7 +810,7 @@ def _load_staging_via_temp_json(
         for p in probes
     ]
     tbl = bigquery.Table(staging_path, schema=_STAGING_SCHEMA)
-    tbl.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+    tbl.expires = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
     client.create_table(tbl, exists_ok=True)
     load_cfg = bigquery.LoadJobConfig(
         schema=_STAGING_SCHEMA,
@@ -821,7 +823,7 @@ def _load_staging_via_temp_json(
 
 
 def _run_scoped_supersession(
-    client: bigquery.Client, bq_path: str, scoped_ids: Optional[Sequence[str]]
+    client: bigquery.Client, bq_path: str, scoped_ids: Sequence[str] | None
 ) -> None:
     if not scoped_ids:
         wait_for_job(client.query(build_link_superseded_sql(bq_path)), timeout=GEMINI_BQ_TIMEOUT_SECONDS)
@@ -845,12 +847,12 @@ def reconcile_fsa_liveness(
     execute: bool = False,
     only_duplicates: bool = False,
     only_non_standard_ratings: bool = False,
-    fhrsids: Optional[Sequence[str]] = None,
+    fhrsids: Sequence[str] | None = None,
     max_workers: int = 1,
     sleep_seconds: float = 0.2,
     *,
-    client: Optional[bigquery.Client] = None,
-) -> Dict[str, Any]:
+    client: bigquery.Client | None = None,
+) -> dict[str, Any]:
     """Run liveness probing and (when ``execute=True``) BigQuery MERGE + supersession."""
     parts = bq_path.split(".")
     if len(parts) != 3:
@@ -911,7 +913,7 @@ def reconcile_fsa_liveness(
     wait_for_job(bq_client.query(coord_fill_sql), timeout=GEMINI_BQ_TIMEOUT_SECONDS)
 
     after_sql = (
-        f"SELECT * FROM `{bq_path}` WHERE fhrsid IN (SELECT fhrsid FROM `{staging_path}`) "
+        f"SELECT * FROM `{bq_path}` WHERE fhrsid IN (SELECT fhrsid FROM `{staging_path}`) "  # noqa: S608
         "ORDER BY businessname, postcode, first_seen, fhrsid"
         if target_ids
         else cand_sql
@@ -926,7 +928,7 @@ def reconcile_fsa_liveness(
       COUNTIF(fsa_status = 'delisted') AS delisted_rows,
       COUNTIF(superseded_by IS NOT NULL) AS superseded_rows
     FROM `{bq_path}`
-    """
+    """  # noqa: S608
     totals = [dict(r) for r in wait_for_job(bq_client.query(totals_sql), timeout=60.0)]
     if totals:
         print(f"\nFull Table Totals (`{bq_path}`): {totals[0]}")
@@ -947,10 +949,10 @@ def touch_seen_fhrsids(
     dataset_id: str,
     table_id: str,
     ids: Iterable[str],
-    today: Optional[str] = None,
-    rating_updates: Optional[Dict[str, Dict[str, Any]]] = None,
+    today: str | None = None,
+    rating_updates: dict[str, dict[str, Any]] | None = None,
     *,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> int:
     """Stamp ``last_seen = @today, fsa_status = 'active', delisted_at = NULL``."""
     clean_ids = sorted({str(fid).strip() for fid in ids if fid is not None and str(fid).strip()})
@@ -974,7 +976,7 @@ def touch_seen_fhrsids(
         last_seen = @today,
         fsa_status = 'active',
         delisted_at = NULL
-    """
+    """  # noqa: S608
     job_config = bigquery.QueryJobConfig(
         query_parameters=[
             bigquery.ArrayQueryParameter("ids", "STRING", clean_ids),
@@ -992,11 +994,11 @@ def _touch_seen_with_rating_updates(
     project_id: str,
     dataset_id: str,
     table_ref: str,
-    clean_ids: List[str],
+    clean_ids: list[str],
     today_str: str,
-    rating_updates: Dict[str, Dict[str, Any]],
+    rating_updates: dict[str, dict[str, Any]],
 ) -> int:
-    payload: List[Dict[str, Any]] = []
+    payload: list[dict[str, Any]] = []
     for fid in clean_ids:
         upd = rating_updates.get(fid) or {}
         rv = upd.get("ratingvalue")
@@ -1005,7 +1007,7 @@ def _touch_seen_with_rating_updates(
         lon_val = upd.get("longitude")
         rv_clean = str(rv).strip() if rv is not None and str(rv).strip() else None
         if isinstance(nrp, bool):
-            nrp_clean: Optional[bool] = nrp
+            nrp_clean: bool | None = nrp
         elif isinstance(nrp, str) and nrp.strip().lower() in ("true", "false"):
             nrp_clean = nrp.strip().lower() == "true"
         else:
@@ -1038,7 +1040,7 @@ def _touch_seen_with_rating_updates(
     temp_table_ref = f"{project_id}.{dataset_id}.temp_touch_seen_{uuid.uuid4().hex[:12]}"
     try:
         temp_table = bigquery.Table(temp_table_ref, schema=touch_schema)
-        temp_table.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        temp_table.expires = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
         bq_client.create_table(temp_table, exists_ok=True)
         load_cfg = bigquery.LoadJobConfig(
             schema=touch_schema,
@@ -1080,11 +1082,11 @@ def candidates_for_liveness_check(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    area_bbox: Tuple[float, float, float, float],
-    today: Optional[str] = None,
+    area_bbox: tuple[float, float, float, float],
+    today: str | None = None,
     *,
-    client: Optional[bigquery.Client] = None,
-) -> List[str]:
+    client: bigquery.Client | None = None,
+) -> list[str]:
     """Return active FHRSIDs inside ``area_bbox`` needing liveness verification."""
     min_lat, max_lat, min_lon, max_lon = (float(x) for x in area_bbox)
     today_str = today or datetime.date.today().strftime("%Y-%m-%d")
@@ -1104,7 +1106,7 @@ def candidates_for_liveness_check(
       AND latitude BETWEEN @min_lat AND @max_lat
       AND longitude BETWEEN @min_lon AND @max_lon
     ORDER BY fhrsid
-    """
+    """  # noqa: S608
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     job_config = bigquery.QueryJobConfig(
         query_parameters=[
@@ -1124,9 +1126,9 @@ def mark_fhrsids_delisted(
     dataset_id: str,
     table_id: str,
     ids: Iterable[str],
-    today: Optional[str] = None,
+    today: str | None = None,
     *,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> int:
     """Mark 404'd FHRSIDs as ``fsa_status = 'delisted'``."""
     clean_ids = sorted({str(fid).strip() for fid in ids if fid is not None and str(fid).strip()})
@@ -1142,7 +1144,7 @@ def mark_fhrsids_delisted(
       UPDATE SET
         fsa_status = 'delisted',
         delisted_at = COALESCE(T.delisted_at, @today)
-    """
+    """  # noqa: S608
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     job_config = bigquery.QueryJobConfig(
         query_parameters=[
@@ -1160,9 +1162,9 @@ def link_superseded(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    new_ids: Optional[Sequence[str]] = None,
+    new_ids: Sequence[str] | None = None,
     *,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> int:
     """Link ``delisted`` rows to matching ``active`` successors and carry over metadata."""
     table_ref = f"{project_id}.{dataset_id}.{table_id}"

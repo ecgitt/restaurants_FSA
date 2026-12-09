@@ -1,7 +1,10 @@
 
 import unittest
 from unittest.mock import MagicMock, patch
+
 from app.cron import fetch_weekly
+from app.services.bq_ingest import BigQueryExecutionError
+
 
 class TestFetchWeekly(unittest.TestCase):
 
@@ -69,9 +72,9 @@ class TestFetchWeekly(unittest.TestCase):
         job reporting success on a week where it ingested nothing.
         """
         mock_fetch.return_value = []
-        mock_load.side_effect = Exception("credentials expired")
+        mock_load.side_effect = RuntimeError("credentials expired")
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(RuntimeError):
             fetch_weekly.run_sync_for_config({
                 'latitude': 51.5074, 'longitude': -0.1278, 'max_results': 5000,
                 'target_bq_table': 'p.d.t', 'radius': 5
@@ -87,20 +90,20 @@ class TestFetchWeekly(unittest.TestCase):
     def test_run_sync_for_config_new_schema(self, mock_append, mock_process, mock_load, mock_fetch):
         # Config with new schema
         config = {
-            'latitude': 51.5074, 
-            'longitude': -0.1278, 
-            'max_results': 5000, 
+            'latitude': 51.5074,
+            'longitude': -0.1278,
+            'max_results': 5000,
             'target_bq_table': 'p.d.t',
             'radius': 5
         }
-        
+
         # Mock returns
         mock_fetch.return_value = [] # Return empty list to stop early or simple list
         mock_load.return_value = set()
         mock_process.return_value = ([], "Summary")
-        
+
         fetch_weekly.run_sync_for_config(config)
-        
+
         # Verify fetch_data_for_all_coordinates called with correct tuple
         # Expected: [(lon, lat)]
         mock_fetch.assert_called_with([(-0.1278, 51.5074)], 5000)
@@ -194,7 +197,7 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
         mock_process.return_value = ([{'FHRSID': '1'}], "Summary")
         mock_append.return_value = False
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(BigQueryExecutionError):
             fetch_weekly.run_sync_for_config({
                 'latitude': 51.5074, 'longitude': -0.1278, 'max_results': 5000,
                 'target_bq_table': 'p.d.t', 'radius': 5

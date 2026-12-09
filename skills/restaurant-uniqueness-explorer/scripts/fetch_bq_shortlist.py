@@ -9,15 +9,16 @@ Supports two modes:
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
+
 from google.cloud import bigquery
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from app.core.bq_client import (
+from app.core.bq_client import (  # noqa: E402
     DEFAULT_ACCOUNT,
     make_bq_client,
     resolve_gcp_account,
@@ -103,7 +104,7 @@ def build_query(args: argparse.Namespace) -> tuple[str, list]:
       COALESCE(match_score, 0) DESC,
       COALESCE(maps_rating, 0) DESC
     LIMIT @limit
-    """
+    """  # noqa: S608
     params.append(bigquery.ScalarQueryParameter("limit", "INT64", args.limit))
     return query, params
 

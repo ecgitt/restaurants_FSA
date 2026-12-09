@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from google.cloud import bigquery
 
@@ -24,9 +24,9 @@ def ensure_model_feature_importance(
     dataset_id: str,
     model_name: str = "restaurant_preference_model",
     model_trained_at: Any = None,
-    vertex_version: Optional[str] = None,
-    client: Optional[bigquery.Client] = None,
-) -> List[Dict[str, Any]]:
+    vertex_version: str | None = None,
+    client: bigquery.Client | None = None,
+) -> list[dict[str, Any]]:
     """Return latest model feature importance, caching in ``model_feature_importance``."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     fi_table_ref = f"{project_id}.{dataset_id}.{FEATURE_IMPORTANCE_TABLE_ID}"
@@ -46,7 +46,7 @@ def ensure_model_feature_importance(
       computed_at
     FROM `{fi_table_ref}`
     ORDER BY importance_gain DESC
-    """
+    """  # noqa: S608
     try:
         existing_rows = [dict(r) for r in wait_for_job(bq_client.query(read_sql), timeout=30.0)]
         if existing_rows:
@@ -55,8 +55,8 @@ def ensure_model_feature_importance(
                 stored_dt is not None and abs((expected_dt - stored_dt).total_seconds()) < 2.0
             ):
                 return existing_rows
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Feature importance cache miss for %s: %s", fi_table_ref, exc)
 
     trained_iso = (
         expected_dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
@@ -77,7 +77,7 @@ def ensure_model_feature_importance(
       CURRENT_TIMESTAMP() AS computed_at
     FROM ML.FEATURE_IMPORTANCE(MODEL `{model_ref}`)
     ORDER BY importance_gain DESC
-    """
+    """  # noqa: S608
     try:
         wait_for_job(bq_client.query(materialize_sql), timeout=60.0)
         return [dict(r) for r in wait_for_job(bq_client.query(read_sql), timeout=30.0)]
@@ -91,8 +91,8 @@ def ensure_model_linear_weights(
     dataset_id: str,
     linear_model_name: str = LINEAR_MODEL_NAME,
     model_trained_at: Any = None,
-    client: Optional[bigquery.Client] = None,
-) -> List[Dict[str, Any]]:
+    client: bigquery.Client | None = None,
+) -> list[dict[str, Any]]:
     """Return companion linear model weights (``ML.WEIGHTS``), caching in ``model_linear_weights``."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     lw_table_ref = f"{project_id}.{dataset_id}.{LINEAR_WEIGHTS_TABLE_ID}"
@@ -114,7 +114,7 @@ def ensure_model_linear_weights(
       computed_at
     FROM `{lw_table_ref}`
     ORDER BY IF(feature_type = 'intercept', 1, 0) ASC, importance_magnitude DESC
-    """
+    """  # noqa: S608
     try:
         existing_rows = [dict(r) for r in wait_for_job(bq_client.query(read_sql), timeout=30.0)]
         if existing_rows:
@@ -123,8 +123,8 @@ def ensure_model_linear_weights(
                 stored_dt is not None and abs((expected_dt - stored_dt).total_seconds()) < 2.0
             ):
                 return existing_rows
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Linear weights cache miss for %s: %s", lw_table_ref, exc)
 
     trained_iso = (
         expected_dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
@@ -199,7 +199,7 @@ def ensure_model_linear_weights(
     LEFT JOIN raw_w AS r
       USING (processed_input)
     ORDER BY IF(s.processed_input = '__INTERCEPT__', 1, 0) ASC, importance_magnitude DESC
-    """
+    """  # noqa: S608
     try:
         wait_for_job(bq_client.query(materialize_sql), timeout=60.0)
         return [dict(r) for r in wait_for_job(bq_client.query(read_sql), timeout=30.0)]
@@ -208,7 +208,7 @@ def ensure_model_linear_weights(
         return []
 
 
-def _extract_regression_run_metrics(model: Any) -> tuple[Optional[str], Optional[float], Optional[float], Optional[int]]:
+def _extract_regression_run_metrics(model: Any) -> tuple[str | None, float | None, float | None, int | None]:
     props = getattr(model, "_properties", {}) or {}
     runs = props.get("trainingRuns") or getattr(model, "training_runs", None) or []
     if not runs:
@@ -222,7 +222,7 @@ def _extract_regression_run_metrics(model: Any) -> tuple[Optional[str], Optional
     return vertex_ver, mae, r_squared, (len(results) if results else None)
 
 
-def _populate_primary_model_diag(client: bigquery.Client, model_ref: str, diag: Dict[str, Any]) -> None:
+def _populate_primary_model_diag(client: bigquery.Client, model_ref: str, diag: dict[str, Any]) -> None:
     try:
         model = client.get_model(model_ref)
         diag["model_trained_at"] = getattr(model, "created", None)
@@ -242,7 +242,7 @@ def _populate_primary_model_diag(client: bigquery.Client, model_ref: str, diag: 
         logger.warning("Could not read model metadata for %s: %s", model_ref, e)
 
 
-def _populate_linear_model_diag(client: bigquery.Client, linear_model_ref: str, diag: Dict[str, Any]) -> None:
+def _populate_linear_model_diag(client: bigquery.Client, linear_model_ref: str, diag: dict[str, Any]) -> None:
     try:
         linear_model = client.get_model(linear_model_ref)
         linear_type = getattr(linear_model, "model_type", None)
@@ -262,7 +262,7 @@ def _populate_linear_model_diag(client: bigquery.Client, linear_model_ref: str, 
         logger.warning("Could not read companion linear model metadata for %s: %s", linear_model_ref, e)
 
 
-def _build_drift_summary_sql(table_ref: str, diag: Dict[str, Any]) -> str:
+def _build_drift_summary_sql(table_ref: str, diag: dict[str, Any]) -> str:
     tree_dt = to_utc_datetime(diag.get("model_trained_at"))
     linear_dt = to_utc_datetime(diag.get("linear_model_trained_at"))
     candidate_dts = [dt for dt in (tree_dt, linear_dt) if dt is not None]
@@ -293,7 +293,7 @@ def _build_drift_summary_sql(table_ref: str, diag: Dict[str, Any]) -> str:
       MAX(IF(in_scope IS TRUE, maps_lookup_at, NULL)) AS newest_maps_at
     FROM `{table_ref}`
     WHERE fsa_status IS DISTINCT FROM 'delisted'
-    """
+    """  # noqa: S608
 
 
 def fetch_system_diagnostics(
@@ -301,15 +301,15 @@ def fetch_system_diagnostics(
     dataset_id: str,
     table_id: str,
     model_name: str = "restaurant_preference_model",
-    linear_model_name: Optional[str] = None,
+    linear_model_name: str | None = None,
     *,
-    client: Optional[bigquery.Client] = None,
-) -> Dict[str, Any]:
+    client: bigquery.Client | None = None,
+) -> dict[str, Any]:
     """Fetch live model training metadata, table summary, drift, and weights."""
     resolved_linear_name = linear_model_name or (
         model_name if model_name.endswith("_linear") else f"{model_name}_linear"
     )
-    diag: Dict[str, Any] = {
+    diag: dict[str, Any] = {
         "model_name": model_name,
         "model_trained_at": None,
         "vertex_version": None,

@@ -3,7 +3,12 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from app.services.api_client import FSA_API_HEADERS, FSA_API_TIMEOUT, FSAAPIError, fetch_api_data
+from app.services.api_client import (
+    FSA_API_HEADERS,
+    FSA_API_TIMEOUT,
+    FSAAPIError,
+    fetch_api_data,
+)
 
 
 class TestApiClient(unittest.TestCase):

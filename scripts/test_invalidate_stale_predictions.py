@@ -19,7 +19,7 @@ from scripts.invalidate_stale_predictions import (
 )
 
 TABLE = "proj.ds.fsa_master"
-TRAINED_AT = datetime.datetime(2026, 9, 23, 15, 5, 0, tzinfo=datetime.timezone.utc)
+TRAINED_AT = datetime.datetime(2026, 9, 23, 15, 5, 0, tzinfo=datetime.UTC)
 
 
 class TestStalenessIsTheModelsOwnTimestamp(unittest.TestCase):

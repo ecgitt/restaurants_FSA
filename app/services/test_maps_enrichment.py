@@ -1,4 +1,4 @@
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from app.services.maps_enrichment import enrich_restaurants_by_fhrsid
 
@@ -196,6 +196,7 @@ def test_places_http_call_passes_explicit_timeout(mock_bq, mock_post, _sleep):
 @patch('app.services.maps_enrichment.bigquery.Client')
 def test_stalled_bigquery_select_cancels_job_and_raises(mock_bq, mock_post, _sleep):
     import pytest
+
     from app.core.profile_freshness import PreFlightEnrichmentError
 
     client = MagicMock()
@@ -216,6 +217,7 @@ def test_stalled_bigquery_select_cancels_job_and_raises(mock_bq, mock_post, _sle
 @patch('app.services.maps_enrichment.bigquery.Client')
 def test_places_http_failures_exceeding_5_percent_raise_preflight_error(mock_bq, mock_post, _sleep):
     import pytest
+
     from app.core.profile_freshness import PreFlightEnrichmentError
 
     # 1 row targeted, 1 fails (100% > 5%) -> raises

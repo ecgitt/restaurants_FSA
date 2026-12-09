@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from google.cloud import bigquery
 
@@ -38,7 +39,7 @@ def build_prediction_input_select(
     project_id: str,
     dataset_id: str,
     table_ref: str,
-    id_list_str: Optional[str] = None,
+    id_list_str: str | None = None,
 ) -> str:
     """Build the ``ML.PREDICT`` input SELECT (byte-identical features to training)."""
     where_clause = (
@@ -65,7 +66,7 @@ def build_hybrid_merge_query(
     table_ref: str,
     model_ref: str,
     linear_model_ref: str,
-    id_list_str: Optional[str] = None,
+    id_list_str: str | None = None,
 ) -> str:
     """Construct Hybrid Ensemble ``MERGE`` combining Boosted Tree and Companion Linear."""
     return f'''
@@ -117,14 +118,14 @@ def build_hybrid_merge_query(
           ROUND(LEAST(6.0, GREATEST(1.0, COALESCE(S.lin_pred, S.tree_pred, 3.5))), 2)
         ),
         predicted_at = CURRENT_TIMESTAMP()
-    '''
+    '''  # noqa: S608
 
 
 def build_find_query(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    target_fhrsids: Optional[List[str]] = None,
+    target_fhrsids: list[str] | None = None,
     limit: int = 50,
 ) -> str:
     """Build the query selecting target rows and freshness audit columns."""
@@ -136,7 +137,7 @@ def build_find_query(
                     FROM `{project_id}.{dataset_id}.uk_postcode_demographics` AS d
                     WHERE REPLACE(UPPER(m.postcode), ' ', '') = REPLACE(UPPER(d.postcode), ' ', '')
                    ) AS d_postcode
-            FROM `{table_ref}` AS m'''
+            FROM `{table_ref}` AS m'''  # noqa: S608
 
     if target_fhrsids:
         escaped_target_ids = [fid.replace("'", "''") for fid in target_fhrsids]
@@ -156,10 +157,10 @@ def split_enrichment_targets(
     force_maps: bool = False,
     force_gemini: bool = False,
     *,
-    maps_max_age_days: Optional[int] = None,
-    maps_cutoff_date: Optional[Any] = None,
-    gemini_max_age_days: Optional[int] = GEMINI_PROFILE_MAX_AGE_DAYS,
-    gemini_cutoff_date: Optional[Any] = None,
+    maps_max_age_days: int | None = None,
+    maps_cutoff_date: Any | None = None,
+    gemini_max_age_days: int | None = GEMINI_PROFILE_MAX_AGE_DAYS,
+    gemini_cutoff_date: Any | None = None,
 ) -> dict:
     """Classify which target rows need Maps, Gemini, or Postcode enrichment."""
     fhrsids = [str(row.fhrsid) for row in rows]
@@ -201,15 +202,15 @@ def split_enrichment_targets(
 
 
 def _run_maps_step(
-    maps_missing: List[str],
+    maps_missing: list[str],
     total_target: int,
     never_maps: int,
     *,
     force_maps: bool,
-    maps_max_age_days: Optional[int],
-    maps_cutoff_date: Optional[Any],
-    progress_callback: Optional[Callable[[str], None]],
-) -> Optional[str]:
+    maps_max_age_days: int | None,
+    maps_cutoff_date: Any | None,
+    progress_callback: Callable[[str], None] | None,
+) -> str | None:
     if not maps_missing:
         if progress_callback:
             progress_callback(
@@ -230,7 +231,7 @@ def _run_maps_step(
             f"({never_maps} missing, {refreshed_maps} stale/forced)..."
         )
     maps_force_regen = bool(force_maps or maps_max_age_days is not None or maps_cutoff_date is not None)
-    maps_kwargs: Dict[str, Any] = {"limit": len(maps_missing), "force_regen": maps_force_regen}
+    maps_kwargs: dict[str, Any] = {"limit": len(maps_missing), "force_regen": maps_force_regen}
     if progress_callback is not None:
         maps_kwargs["progress_callback"] = progress_callback
     try:
@@ -256,11 +257,11 @@ def _run_gemini_step(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    gemini_missing: List[str],
+    gemini_missing: list[str],
     total_target: int,
     never_profiled: int,
-    progress_callback: Optional[Callable[[str], None]],
-) -> Optional[str]:
+    progress_callback: Callable[[str], None] | None,
+) -> str | None:
     if not gemini_missing:
         if progress_callback:
             progress_callback(
@@ -281,7 +282,7 @@ def _run_gemini_step(
             f"✨ Regenerating Gemini profiles for {len(gemini_missing)} restaurant(s) "
             f"across {gemini_batches} batch(es) ({never_profiled} missing, {refreshed} stale/forced)..."
         )
-    gemini_kwargs: Dict[str, Any] = {"fhrsids": gemini_missing}
+    gemini_kwargs: dict[str, Any] = {"fhrsids": gemini_missing}
     if progress_callback is not None:
         gemini_kwargs["progress_callback"] = progress_callback
     try:
@@ -300,9 +301,9 @@ def _run_postcodes_step(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    postcodes_missing: List[str],
-    progress_callback: Optional[Callable[[str], None]],
-) -> Optional[str]:
+    postcodes_missing: list[str],
+    progress_callback: Callable[[str], None] | None,
+) -> str | None:
     if not postcodes_missing:
         return None
     logger.info("Running Postcode Demographics enrichment for %d restaurants.", len(postcodes_missing))
@@ -324,17 +325,17 @@ def generate_predictions(
     table_id: str,
     model_name: str,
     limit: int = 50,
-    target_fhrsids: Optional[List[str]] = None,
+    target_fhrsids: list[str] | None = None,
     force_maps: bool = False,
     force_gemini: bool = False,
     *,
-    maps_max_age_days: Optional[int] = None,
-    maps_cutoff_date: Optional[Any] = None,
-    gemini_max_age_days: Optional[int] = GEMINI_PROFILE_MAX_AGE_DAYS,
-    gemini_cutoff_date: Optional[Any] = None,
-    progress_callback: Optional[Callable[[str], None]] = None,
-    client: Optional[bigquery.Client] = None,
-) -> Tuple[bool, str]:
+    maps_max_age_days: int | None = None,
+    maps_cutoff_date: Any | None = None,
+    gemini_max_age_days: int | None = GEMINI_PROFILE_MAX_AGE_DAYS,
+    gemini_cutoff_date: Any | None = None,
+    progress_callback: Callable[[str], None] | None = None,
+    client: bigquery.Client | None = None,
+) -> tuple[bool, str]:
     """Run JIT Maps/Gemini/Postcode enrichment followed by Hybrid BQML scoring."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
@@ -436,8 +437,8 @@ def rescore_all_in_scope_predictions(
     dataset_id: str,
     table_id: str,
     model_name: str = "restaurant_preference_model",
-    client: Optional[bigquery.Client] = None,
-    progress_callback: Optional[Callable[[str], None]] = None,
+    client: bigquery.Client | None = None,
+    progress_callback: Callable[[str], None] | None = None,
 ) -> int:
     """Execute pure-BQML ``build_hybrid_merge_query`` across all profiled in-scope rows."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)

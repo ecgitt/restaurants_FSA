@@ -133,7 +133,7 @@ def build_evaluate_sql(
     return f"""SELECT * FROM ML.EVALUATE(
   MODEL `{project_id}.{dataset_id}.{model_name}`,
   ({build_training_select(project_id, dataset_id, source_table, predicate, model_family=model_family)})
-)"""
+)"""  # noqa: S608
 
 
 def build_mean_baseline_sql(project_id, dataset_id, source_table, train_predicate, holdout_predicate) -> str:
@@ -155,7 +155,7 @@ FROM `{source_table}` AS m
 WHERE (m.in_scope = TRUE OR m.in_scope IS NULL)
   AND COALESCE(m.fsa_status, 'active') = 'active'
   AND m.user_rating IS NOT NULL
-{holdout_predicate}"""
+{holdout_predicate}"""  # noqa: S608
 
 
 def build_rank_correlation_sql(
@@ -180,7 +180,7 @@ ranked AS (
     RANK() OVER (ORDER BY user_rating) AS rank_actual
   FROM scored
 )
-SELECT CORR(rank_pred, rank_actual) AS spearman FROM ranked"""
+SELECT CORR(rank_pred, rank_actual) AS spearman FROM ranked"""  # noqa: S608
 
 
 def build_match_score_rank_sql(source_table, holdout_predicate) -> str:
@@ -201,7 +201,7 @@ ranked AS (
     RANK() OVER (ORDER BY user_rating) AS rank_actual
   FROM scored
 )
-SELECT CORR(rank_pred, rank_actual) AS spearman FROM ranked"""
+SELECT CORR(rank_pred, rank_actual) AS spearman FROM ranked"""  # noqa: S608
 
 
 def build_two_stage_hurdle_benchmark_sql(
@@ -299,7 +299,7 @@ SELECT
   ROUND(AVG(ABS(user_rating - pred_ens)), 4) AS ens_mae,
   ROUND(CORR(r_ens, r_actual), 4) AS ens_spearman,
   ROUND(CORR(r_match, r_actual), 4) AS match_score_spearman
-FROM all_ranked"""
+FROM all_ranked"""  # noqa: S608
 
 
 def build_split_sizes_sql(source_table, train_predicate, holdout_predicate) -> str:
@@ -316,7 +316,7 @@ def build_split_sizes_sql(source_table, train_predicate, holdout_predicate) -> s
   (SELECT COUNT(*) FROM `{source_table}` AS m WHERE {plausible} {holdout_predicate}) AS plausible_holdout_rows,
   (SELECT ROUND(AVG(m.user_rating), 3) FROM `{source_table}` AS m WHERE {base} {train_predicate}) AS train_mean_rating,
   (SELECT ROUND(AVG(m.user_rating), 3) FROM `{source_table}` AS m WHERE {base} {holdout_predicate}) AS holdout_mean_rating,
-  (SELECT COUNT(*) FROM `{source_table}` AS m WHERE m.user_rating IS NOT NULL) AS labelled_rows_total"""
+  (SELECT COUNT(*) FROM `{source_table}` AS m WHERE m.user_rating IS NOT NULL) AS labelled_rows_total"""  # noqa: S608
 
 
 def build_all_statements(project_id, dataset_id, table_id, modulus) -> list:

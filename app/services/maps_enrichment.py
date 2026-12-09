@@ -6,10 +6,11 @@ import logging
 import os
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
-from google.cloud import bigquery
 import requests
+from google.cloud import bigquery
 
 from app.core.bq_client import make_bq_client, wait_for_job
 from app.core.profile_freshness import (
@@ -59,7 +60,7 @@ def _get_bq_path() -> str:
     return os.environ.get("BQ_PATH", DEFAULT_BQ_PATH)
 
 
-def _get_api_key() -> Optional[str]:
+def _get_api_key() -> str | None:
     return os.environ.get("GOOGLE_MAPS_API_KEY")
 
 
@@ -67,7 +68,7 @@ def _run_bq_query(
     client: bigquery.Client,
     sql: str,
     timeout: float,
-    job_config: Optional[bigquery.QueryJobConfig] = None,
+    job_config: bigquery.QueryJobConfig | None = None,
 ):
     job = client.query(sql, job_config=job_config) if job_config is not None else client.query(sql)
     return wait_for_job(job, timeout=timeout)
@@ -76,7 +77,7 @@ def _run_bq_query(
 def _flush_maps_updates(
     client: bigquery.Client,
     table_ref: str,
-    batch: List[Dict[str, Any]],
+    batch: list[dict[str, Any]],
     bq_timeout: float,
     raise_on_error: bool,
 ) -> None:
@@ -103,7 +104,7 @@ def _flush_maps_updates(
 
     try:
         temp_table = bigquery.Table(temp_table_ref, schema=_MAPS_UPDATE_SCHEMA)
-        temp_table.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        temp_table.expires = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
         client.create_table(temp_table, exists_ok=True)
         load_cfg = bigquery.LoadJobConfig(
             schema=_MAPS_UPDATE_SCHEMA,
@@ -144,13 +145,13 @@ def _flush_maps_updates(
 def _fetch_target_rows(
     client: bigquery.Client,
     table_ref: str,
-    fhrsids: Optional[List[str]],
+    fhrsids: list[str] | None,
     limit: int,
     force_regen: bool,
     bq_timeout: float,
     raise_on_error: bool,
-) -> List[Any]:
-    params: List[Any] = [bigquery.ScalarQueryParameter("limit", "INT64", int(limit))]
+) -> list[Any]:
+    params: list[Any] = [bigquery.ScalarQueryParameter("limit", "INT64", int(limit))]
     fhrsid_filter = ""
     if fhrsids:
         fhrsid_filter = "AND fhrsid IN UNNEST(@fhrsids)"
@@ -158,7 +159,7 @@ def _fetch_target_rows(
 
     null_filter = "" if force_regen else "AND maps_lookup_at IS NULL"
     query = (
-        f"SELECT fhrsid, BusinessName, PostCode, AddressLine1 FROM `{table_ref}` "
+        f"SELECT fhrsid, BusinessName, PostCode, AddressLine1 FROM `{table_ref}` "  # noqa: S608
         f"WHERE BusinessName IS NOT NULL AND fsa_status IS DISTINCT FROM 'delisted' "
         f"{null_filter} {fhrsid_filter} LIMIT @limit"
     )
@@ -174,9 +175,9 @@ def _fetch_target_rows(
 
 def _lookup_single_place(
     row: Any,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     request_timeout: float,
-) -> tuple[Optional[Dict[str, Any]], bool, Optional[str], str]:
+) -> tuple[dict[str, Any] | None, bool, str | None, str]:
     search_query = (
         f"{row.BusinessName} {row.PostCode}"
         if row.PostCode
@@ -239,12 +240,12 @@ def _lookup_single_place(
 def _flush_batch_with_progress(
     client: bigquery.Client,
     table_ref: str,
-    pending_updates: List[Dict[str, Any]],
+    pending_updates: list[dict[str, Any]],
     total_merged: int,
     total_rows: int,
     bq_timeout: float,
     raise_on_error: bool,
-    progress_callback: Optional[Callable[[str], None]],
+    progress_callback: Callable[[str], None] | None,
 ) -> int:
     _flush_maps_updates(client, table_ref, pending_updates, bq_timeout, raise_on_error)
     new_total = total_merged + len(pending_updates)
@@ -255,15 +256,15 @@ def _flush_batch_with_progress(
 
 
 def enrich_restaurants_by_fhrsid(
-    fhrsids: Optional[List[str]] = None,
+    fhrsids: list[str] | None = None,
     limit: int = 1000,
     force_regen: bool = False,
     *,
     request_timeout: float = MAPS_HTTP_TIMEOUT_SECONDS,
     bq_timeout: float = MAPS_BQ_TIMEOUT_SECONDS,
     raise_on_error: bool = True,
-    progress_callback: Optional[Callable[[str], None]] = None,
-    client: Optional[bigquery.Client] = None,
+    progress_callback: Callable[[str], None] | None = None,
+    client: bigquery.Client | None = None,
 ) -> int:
     """Enrich pending restaurants with Google Places metadata and MERGE into BigQuery."""
     bq_path = _get_bq_path()
@@ -285,13 +286,13 @@ def enrich_restaurants_by_fhrsid(
     }
 
     total_rows = len(rows_to_update)
-    pending_updates: List[Dict[str, Any]] = []
+    pending_updates: list[dict[str, Any]] = []
     total_updated = 0
     total_merged = 0
     found_count = 0
     miss_count = 0
     http_failures = 0
-    last_http_error: Optional[str] = None
+    last_http_error: str | None = None
 
     for idx, row in enumerate(rows_to_update, start=1):
         update, found, err, label = _lookup_single_place(row, headers, request_timeout)
@@ -307,7 +308,7 @@ def enrich_restaurants_by_fhrsid(
             last_http_error = err
 
         if progress_callback and (idx % MAPS_PROGRESS_EVERY == 0 or idx == total_rows):
-            pct = int(round(100 * idx / total_rows))
+            pct = round(100 * idx / total_rows)
             progress_callback(
                 f"🗺️ Maps lookup {idx}/{total_rows} ({pct}%): {found_count} found, "
                 f"{miss_count} not found — latest: {label}"

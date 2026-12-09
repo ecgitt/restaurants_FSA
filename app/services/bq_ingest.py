@@ -4,10 +4,10 @@ from __future__ import annotations
 import datetime
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
-from google.cloud import bigquery
 import pandas as pd
+from google.cloud import bigquery
 
 from app.core.bq_client import make_bq_client
 from app.core.pillar_schema import NON_JSON_COLUMNS, PILLAR_FIELDS
@@ -48,15 +48,15 @@ def _normalize_column_name(column_name: str) -> str:
 
 
 def _build_filtered_where_clauses(
-    days_filter: Optional[int],
-    excluded_locations: Optional[List[str]],
-    postcode_areas: Optional[List[str]],
-    first_seen_start_date: Optional[str],
-    local_authority_filter: Optional[List[str]],
-    in_scope_filter: Optional[List[str]],
+    days_filter: int | None,
+    excluded_locations: list[str] | None,
+    postcode_areas: list[str] | None,
+    first_seen_start_date: str | None,
+    local_authority_filter: list[str] | None,
+    in_scope_filter: list[str] | None,
     include_delisted: bool,
-) -> List[str]:
-    clauses: List[str] = ["1=1"]
+) -> list[str]:
+    clauses: list[str] = ["1=1"]
     if not include_delisted:
         clauses.append("fsa_status IS DISTINCT FROM 'delisted'")
     if days_filter is not None:
@@ -84,7 +84,7 @@ def _build_filtered_where_clauses(
     return clauses
 
 
-def _stringify_date_fields(record: Dict[str, Any]) -> Dict[str, Any]:
+def _stringify_date_fields(record: dict[str, Any]) -> dict[str, Any]:
     for key in ("first_seen", "last_seen", "delisted_at", "predicted_at"):
         if record.get(key) is not None:
             record[key] = str(record[key])
@@ -96,13 +96,13 @@ def load_fhrsids_from_bq(
     dataset_id: str,
     table_id: str,
     *,
-    client: Optional[bigquery.Client] = None,
-) -> Set[str]:
+    client: bigquery.Client | None = None,
+) -> set[str]:
     """Load just the existing FHRSIDs from a master table for ingest deduplication."""
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     try:
         bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
-        results = bq_client.query(f"SELECT fhrsid FROM `{table_ref}`").result()
+        results = bq_client.query(f"SELECT fhrsid FROM `{table_ref}`").result()  # noqa: S608
         return {str(row.fhrsid) for row in results if row.fhrsid is not None}
     except Exception as e:
         logger.error("Error loading FHRSIDs from %s: %s", table_ref, e)
@@ -113,16 +113,16 @@ def load_filtered_data_from_bq(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    days_filter: Optional[int] = None,
-    excluded_locations: Optional[List[str]] = None,
-    postcode_areas: Optional[List[str]] = None,
-    first_seen_start_date: Optional[str] = None,
-    local_authority_filter: Optional[List[str]] = None,
-    in_scope_filter: Optional[List[str]] = None,
+    days_filter: int | None = None,
+    excluded_locations: list[str] | None = None,
+    postcode_areas: list[str] | None = None,
+    first_seen_start_date: str | None = None,
+    local_authority_filter: list[str] | None = None,
+    in_scope_filter: list[str] | None = None,
     include_delisted: bool = False,
     *,
-    client: Optional[bigquery.Client] = None,
-) -> List[Dict[str, Any]]:
+    client: bigquery.Client | None = None,
+) -> list[dict[str, Any]]:
     """Load filtered restaurant data from BigQuery."""
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     where_clauses = _build_filtered_where_clauses(
@@ -134,7 +134,7 @@ def load_filtered_data_from_bq(
         in_scope_filter,
         include_delisted,
     )
-    query = f"SELECT * FROM `{table_ref}` WHERE {' AND '.join(where_clauses)}"
+    query = f"SELECT * FROM `{table_ref}` WHERE {' AND '.join(where_clauses)}"  # noqa: S608
     try:
         bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
         results = bq_client.query(query).result()
@@ -149,10 +149,10 @@ def write_to_bigquery(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    columns_to_select: List[str],
-    bq_schema: List[bigquery.SchemaField],
+    columns_to_select: list[str],
+    bq_schema: list[bigquery.SchemaField],
     *,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> bool:
     """Write a Pandas DataFrame to a BigQuery table with ``WRITE_TRUNCATE``."""
     for col in columns_to_select:
@@ -172,7 +172,7 @@ def write_to_bigquery(
         if table_id.startswith("temp_"):
             try:
                 tbl = bigquery.Table(table_ref, schema=bq_schema)
-                tbl.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+                tbl.expires = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
                 bq_client.create_table(tbl, exists_ok=True)
             except Exception as exp_exc:
                 logger.debug("Could not pre-set expiry on temp table %s: %s", table_ref, exp_exc)
@@ -188,7 +188,28 @@ def write_to_bigquery(
         return False
 
 
-def _prepare_append_dataframe(df: pd.DataFrame, bq_schema: List[bigquery.SchemaField]) -> pd.DataFrame:
+def _coerce_append_dates(df_sub: pd.DataFrame) -> None:
+    if "first_seen" in df_sub.columns:
+        df_sub["first_seen"] = pd.to_datetime(df_sub["first_seen"], errors="coerce").dt.date
+    if "last_seen" in df_sub.columns:
+        if "first_seen" in df_sub.columns:
+            df_sub["last_seen"] = df_sub["last_seen"].where(df_sub["last_seen"].notna(), df_sub["first_seen"])
+        df_sub["last_seen"] = pd.to_datetime(df_sub["last_seen"], errors="coerce").dt.date
+    if "delisted_at" in df_sub.columns:
+        df_sub["delisted_at"] = pd.to_datetime(df_sub["delisted_at"], errors="coerce").dt.date
+
+
+def _coerce_append_fhrsid(df_sub: pd.DataFrame, bq_schema: list[bigquery.SchemaField]) -> None:
+    if "fhrsid" not in df_sub.columns:
+        return
+    ftype = next((f.field_type for f in bq_schema if f.name == "fhrsid"), None)
+    if ftype in ("INTEGER", "INT64", "NUMERIC"):
+        df_sub["fhrsid"] = pd.to_numeric(df_sub["fhrsid"], errors="coerce")
+    elif ftype == "STRING":
+        df_sub["fhrsid"] = df_sub["fhrsid"].astype(str)
+
+
+def _prepare_append_dataframe(df: pd.DataFrame, bq_schema: list[bigquery.SchemaField]) -> pd.DataFrame:
     schema_cols = [f.name for f in bq_schema]
     work = df.copy()
     for col in schema_cols:
@@ -203,22 +224,10 @@ def _prepare_append_dataframe(df: pd.DataFrame, bq_schema: List[bigquery.SchemaF
         df_sub["newratingpending"] = (
             df_sub["newratingpending"].astype(str).str.lower().map({"true": True, "false": False}).astype("boolean")
         )
-    if "first_seen" in df_sub.columns:
-        df_sub["first_seen"] = pd.to_datetime(df_sub["first_seen"], errors="coerce").dt.date
-    if "last_seen" in df_sub.columns:
-        if "first_seen" in df_sub.columns:
-            df_sub["last_seen"] = df_sub["last_seen"].where(df_sub["last_seen"].notna(), df_sub["first_seen"])
-        df_sub["last_seen"] = pd.to_datetime(df_sub["last_seen"], errors="coerce").dt.date
-    if "delisted_at" in df_sub.columns:
-        df_sub["delisted_at"] = pd.to_datetime(df_sub["delisted_at"], errors="coerce").dt.date
+    _coerce_append_dates(df_sub)
     if "fsa_status" in df_sub.columns:
         df_sub["fsa_status"] = df_sub["fsa_status"].where(df_sub["fsa_status"].notna(), "active")
-    if "fhrsid" in df_sub.columns:
-        ftype = next((f.field_type for f in bq_schema if f.name == "fhrsid"), None)
-        if ftype in ("INTEGER", "INT64", "NUMERIC"):
-            df_sub["fhrsid"] = pd.to_numeric(df_sub["fhrsid"], errors="coerce")
-        elif ftype == "STRING":
-            df_sub["fhrsid"] = df_sub["fhrsid"].astype(str)
+    _coerce_append_fhrsid(df_sub, bq_schema)
     return df_sub
 
 
@@ -227,9 +236,9 @@ def append_to_bigquery(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    bq_schema: List[bigquery.SchemaField],
+    bq_schema: list[bigquery.SchemaField],
     *,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> bool:
     """Append a Pandas DataFrame to an existing BigQuery table."""
     df_sub = _prepare_append_dataframe(df, bq_schema)

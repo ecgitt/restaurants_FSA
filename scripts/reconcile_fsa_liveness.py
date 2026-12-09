@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import List, Optional, Sequence
+from collections.abc import Sequence
 
 from app.services.fsa_liveness import (  # noqa: F401
     CARRY_OVER_NULL_ONLY_COLUMNS,
@@ -27,7 +27,7 @@ from app.services.fsa_liveness import (  # noqa: F401
 )
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Reconcile FSA liveness and link superseded FHRSIDs.")
     parser.add_argument("--bq_path", default=DEFAULT_BQ_PATH, help="Full BigQuery table path.")
     parser.add_argument("--dry-run", action="store_true", help="Preview probe results without modifying BigQuery.")
@@ -43,7 +43,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--sleep-seconds", type=float, default=0.2, help="Sleep seconds when sequential.")
     args = parser.parse_args(argv)
 
-    fhrsids_list: Optional[List[str]] = None
+    fhrsids_list: list[str] | None = None
     if args.fhrsids:
         fhrsids_list = [x.strip() for x in args.fhrsids.split(",") if x.strip()]
 

@@ -27,7 +27,6 @@ categorical features BQML can actually split on.
 **Changing this list changes the model's input schema**, so `ML.PREDICT` against
 a model trained on the old one will fail or skew. Retrain in the same change.
 """
-from typing import Tuple
 
 from app.core.pillar_schema import FEATURE_COLUMNS, PILLAR_FIELDS, sql_extract
 
@@ -38,7 +37,7 @@ from app.core.pillar_schema import FEATURE_COLUMNS, PILLAR_FIELDS, sql_extract
 # `longitude`, `maps_types_array`, `lsoa`, `msoa`) are intentionally excluded so
 # boosted trees split on semantic pillars and engineered signals rather than
 # memorizing postcodes or raw coordinates.
-MASTER_COLUMNS: Tuple[str, ...] = (
+MASTER_COLUMNS: tuple[str, ...] = (
     'localauthorityname',
     'ratingvalue',
     'user_rating',
@@ -51,10 +50,10 @@ MASTER_COLUMNS: Tuple[str, ...] = (
 # From the `uk_postcode_demographics` join: all three columns order the
 # deterministic deduplication subquery, while only `imd_rank` is exposed to the
 # model feature vector.
-DEMOGRAPHIC_COLUMNS: Tuple[str, ...] = ('lsoa', 'msoa', 'imd_rank')
-DEMOGRAPHIC_FEATURE_COLUMNS: Tuple[str, ...] = ('imd_rank',)
+DEMOGRAPHIC_COLUMNS: tuple[str, ...] = ('lsoa', 'msoa', 'imd_rank')
+DEMOGRAPHIC_FEATURE_COLUMNS: tuple[str, ...] = ('imd_rank',)
 
-ENGINEERED_FEATURE_ALIASES: Tuple[str, ...] = (
+ENGINEERED_FEATURE_ALIASES: tuple[str, ...] = (
     'log_maps_reviews',
     'branch_count_in_fsa',
     'enclave_vs_hype_ratio',
@@ -63,9 +62,9 @@ ENGINEERED_FEATURE_ALIASES: Tuple[str, ...] = (
 )
 
 # Generated, not listed: `is_feature` on a `PillarField` is what decides this.
-PILLAR_FEATURE_ALIASES: Tuple[str, ...] = FEATURE_COLUMNS
+PILLAR_FEATURE_ALIASES: tuple[str, ...] = FEATURE_COLUMNS
 
-FEATURE_ALIASES: Tuple[str, ...] = (
+FEATURE_ALIASES: tuple[str, ...] = (
     MASTER_COLUMNS
     + ENGINEERED_FEATURE_ALIASES
     + PILLAR_FEATURE_ALIASES
@@ -75,12 +74,12 @@ FEATURE_ALIASES: Tuple[str, ...] = (
 # Location features excluded from the Stage-2 Boosted Tree (Course 1b) so the
 # tree has 0.000 borough bias and spends 100% of its splits on culinary merit,
 # while retained in the 4:2:1 Counter-Weighted All-Scope Linear model (Course 2b).
-LOCATION_FEATURE_ALIASES: Tuple[str, ...] = (
+LOCATION_FEATURE_ALIASES: tuple[str, ...] = (
     'localauthorityname',
     'imd_rank',
 )
 
-TREE_FEATURE_ALIASES: Tuple[str, ...] = tuple(
+TREE_FEATURE_ALIASES: tuple[str, ...] = tuple(
     alias for alias in FEATURE_ALIASES if alias not in LOCATION_FEATURE_ALIASES
 )
 
@@ -244,4 +243,4 @@ LEFT JOIN (
   WHERE {brand_key_inner} != ''
   GROUP BY brand_key
 ) AS {branch}
-  ON {brand_key_outer} = {branch}.brand_key"""
+  ON {brand_key_outer} = {branch}.brand_key"""  # noqa: S608

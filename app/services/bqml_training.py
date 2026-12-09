@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import datetime
 import logging
-from typing import Any, Callable, List, Optional
+from collections.abc import Callable
+from typing import Any
 
 from google.cloud import bigquery
 from google.cloud.exceptions import GoogleCloudError
@@ -143,17 +144,17 @@ def _preflight_audit_sql(project_id: str, dataset_id: str, source_table: str) ->
             FROM `{source_table}` AS b_src
             WHERE {normalized_brand_key_sql('b_src')} = {normalized_brand_key_sql('m')}
           ) < 5
-    """
+    """  # noqa: S608
 
 
 def _run_maps_preflight(
-    maps_missing: List[str],
+    maps_missing: list[str],
     total_rows: int,
     *,
     force_maps: bool,
-    maps_max_age_days: Optional[int],
-    maps_cutoff_date: Optional[Any],
-    progress_callback: Optional[Callable[[str], None]],
+    maps_max_age_days: int | None,
+    maps_cutoff_date: Any | None,
+    progress_callback: Callable[[str], None] | None,
 ) -> None:
     if not maps_missing:
         if progress_callback:
@@ -196,9 +197,9 @@ def _run_gemini_preflight(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    gemini_missing: List[str],
+    gemini_missing: list[str],
     total_rows: int,
-    progress_callback: Optional[Callable[[str], None]],
+    progress_callback: Callable[[str], None] | None,
 ) -> None:
     if not gemini_missing:
         if progress_callback:
@@ -232,8 +233,8 @@ def _run_postcode_preflight(
     project_id: str,
     dataset_id: str,
     table_id: str,
-    postcode_missing: List[str],
-    progress_callback: Optional[Callable[[str], None]],
+    postcode_missing: list[str],
+    progress_callback: Callable[[str], None] | None,
 ) -> None:
     if not postcode_missing:
         return
@@ -261,17 +262,17 @@ def run_jit_preflight(
     table_id: str,
     *,
     force_maps: bool = False,
-    maps_max_age_days: Optional[int] = None,
-    maps_cutoff_date: Optional[Any] = None,
+    maps_max_age_days: int | None = None,
+    maps_cutoff_date: Any | None = None,
     force_gemini: bool = False,
-    gemini_max_age_days: Optional[int] = None,
-    gemini_cutoff_date: Optional[Any] = None,
+    gemini_max_age_days: int | None = None,
+    gemini_cutoff_date: Any | None = None,
     refresh_missing_stage2_pillars: bool = False,
-    progress_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Callable[[str], None] | None = None,
 ) -> None:
     """Fill in or refresh labeled Stage-2 candidate rows before training on them."""
     source_table = f"{project_id}.{dataset_id}.{table_id}"
-    started_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=2)
+    started_at = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=2)
 
     logger.info("Executing pre-flight JIT check for labeled Stage-2 training examples...")
     if progress_callback:
@@ -365,7 +366,7 @@ def _materialize_model_weight_tables(
 ) -> None:
     """Refresh ``model_feature_importance`` and ``model_linear_weights`` after sync training."""
     trained_at: Any = None
-    vertex_version: Optional[str] = None
+    vertex_version: str | None = None
     try:
         model_meta = client.get_model(f"{project_id}.{dataset_id}.{model_name}")
         trained_at = getattr(model_meta, "modified", None) or getattr(model_meta, "created", None)
@@ -376,7 +377,7 @@ def _materialize_model_weight_tables(
         logger.debug("Could not inspect trained model metadata for %s: %s", model_name, exc)
 
     if trained_at is None:
-        trained_at = datetime.datetime.now(datetime.timezone.utc)
+        trained_at = datetime.datetime.now(datetime.UTC)
 
     try:
         ensure_model_feature_importance(
@@ -415,15 +416,15 @@ def train_model(
     model_family: str = "boosted_tree",
     train_companion_linear: bool = True,
     force_maps: bool = False,
-    maps_max_age_days: Optional[int] = None,
-    maps_cutoff_date: Optional[Any] = None,
+    maps_max_age_days: int | None = None,
+    maps_cutoff_date: Any | None = None,
     force_gemini: bool = False,
-    gemini_max_age_days: Optional[int] = None,
-    gemini_cutoff_date: Optional[Any] = None,
+    gemini_max_age_days: int | None = None,
+    gemini_cutoff_date: Any | None = None,
     refresh_missing_stage2_pillars: bool = False,
     skip_preflight: bool = False,
-    progress_callback: Optional[Callable[[str], None]] = None,
-    client: Optional[bigquery.Client] = None,
+    progress_callback: Callable[[str], None] | None = None,
+    client: bigquery.Client | None = None,
 ):
     """Construct and execute a BQML model training query."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
@@ -511,7 +512,7 @@ def training_job_status(
     dataset_id: str,
     job_id: str,
     *,
-    client: Optional[bigquery.Client] = None,
+    client: bigquery.Client | None = None,
 ) -> dict:
     """Look up a training job started earlier by ``train_model(run_async=True)``."""
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)

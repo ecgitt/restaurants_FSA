@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from google.cloud import bigquery
 import pandas as pd
+from google.cloud import bigquery
 
 from app.core.bq_client import make_bq_client, wait_for_job
 from app.services.bq_ingest import write_to_bigquery
-from app.services.gemini_enrichment import GEMINI_BQ_TIMEOUT_SECONDS, SCRIPT_BULK_UPDATE_MERGE
+from app.services.gemini_enrichment import (
+    GEMINI_BQ_TIMEOUT_SECONDS,
+    SCRIPT_BULK_UPDATE_MERGE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +33,8 @@ def _normalize_optional_bool(val: Any) -> Any:
     return bool(val)
 
 
-def _normalize_rating_sources(series: pd.Series) -> Tuple[Optional[List[Any]], str]:
-    normalized: List[Any] = []
+def _normalize_rating_sources(series: pd.Series) -> tuple[list[Any] | None, str]:
+    normalized: list[Any] = []
     for val in series:
         if pd.isna(val) or str(val).strip() == "":
             normalized.append(pd.NA)
@@ -45,8 +48,8 @@ def _normalize_rating_sources(series: pd.Series) -> Tuple[Optional[List[Any]], s
 
 def _parse_validated_ratings(
     df: pd.DataFrame,
-) -> Tuple[Optional[List[Any]], bool, str]:
-    parsed_ratings: List[Any] = []
+) -> tuple[list[Any] | None, bool, str]:
+    parsed_ratings: list[Any] = []
     has_rated_rows = False
     for idx, val in enumerate(df["user_rating"]):
         if pd.isna(val):
@@ -69,7 +72,7 @@ def _parse_validated_ratings(
 
 def _validate_and_prepare_review_updates(
     df_updates: pd.DataFrame,
-) -> Tuple[Optional[pd.DataFrame], Optional[List[str]], str]:
+) -> tuple[pd.DataFrame | None, list[str] | None, str]:
     """Validate and normalize DataFrame rows for ``bulk_update_reviews``."""
     if df_updates.empty:
         return None, None, "DataFrame is empty."
@@ -136,21 +139,21 @@ def bulk_update_reviews(
     target_table_id: str,
     df_updates: pd.DataFrame,
     *,
-    client: Optional[bigquery.Client] = None,
-) -> Tuple[bool, str]:
+    client: bigquery.Client | None = None,
+) -> tuple[bool, str]:
     """Perform a validated bulk update of ``in_scope``, ``user_rating``, and/or ``rating_source``."""
     df_clean, updatable_cols, err_msg = _validate_and_prepare_review_updates(df_updates)
     if df_clean is None or updatable_cols is None:
         return False, err_msg
 
-    required_cols = ["fhrsid"] + updatable_cols
+    required_cols = ["fhrsid", *updatable_cols]
     temp_table_id = f"temp_update_reviews_{uuid.uuid4().hex[:12]}"
     schema_types = {"in_scope": "BOOLEAN", "user_rating": "INT64", "rating_source": "STRING"}
     temp_schema = [bigquery.SchemaField("fhrsid", "STRING")] + [
         bigquery.SchemaField(col, schema_types[col]) for col in updatable_cols
     ]
 
-    write_kwargs: Dict[str, Any] = {"client": client} if client is not None else {}
+    write_kwargs: dict[str, Any] = {"client": client} if client is not None else {}
     if not write_to_bigquery(
         df_clean,
         project_id,

@@ -4,7 +4,8 @@ from __future__ import annotations
 import datetime
 import logging
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any
 
 from app.services.api_client import fetch_api_data
 from app.services.bq_ingest import ORIGINAL_COLUMNS_TO_KEEP
@@ -14,10 +15,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_PAGES = 50
 
 
-def parse_coordinates(coordinate_pairs_str: str) -> Tuple[List[Tuple[float, float]], List[str]]:
+def parse_coordinates(coordinate_pairs_str: str) -> tuple[list[tuple[float, float]], list[str]]:
     """Parse newline-separated coordinate pairs ``(lon, lat)``."""
-    valid_coords: List[Tuple[float, float]] = []
-    errors: List[str] = []
+    valid_coords: list[tuple[float, float]] = []
+    errors: list[str] = []
     for i, line in enumerate(coordinate_pairs_str.strip().split("\n")):
         cleaned = line.strip()
         if not cleaned:
@@ -31,10 +32,10 @@ def parse_coordinates(coordinate_pairs_str: str) -> Tuple[List[Tuple[float, floa
 
 
 def fetch_data_for_all_coordinates(
-    valid_coords: List[Tuple[float, float]], max_results: int, max_pages: int = DEFAULT_MAX_PAGES
-) -> List[Dict[str, Any]]:
+    valid_coords: list[tuple[float, float]], max_results: int, max_pages: int = DEFAULT_MAX_PAGES
+) -> list[dict[str, Any]]:
     """Fetch and aggregate paginated FSA establishment records for coordinates."""
-    all_establishments: List[Dict[str, Any]] = []
+    all_establishments: list[dict[str, Any]] = []
     for lon, lat in valid_coords:
         for page in range(1, max_pages + 1):
             resp = fetch_api_data(lon, lat, max_results, page)
@@ -69,13 +70,13 @@ def normalize_fhrsid(value: Any) -> str:
         return str(value).strip().lower()
 
 
-def extract_fsa_coordinates(est: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
+def extract_fsa_coordinates(est: dict[str, Any]) -> tuple[float | None, float | None]:
     """Flatten the FSA API's nested ``Geocode`` into ``(latitude, longitude)``."""
     geocode = est.get("Geocode") or est.get("geocode") or {}
     if not isinstance(geocode, dict):
         return None, None
 
-    def _as_float(*keys: str) -> Optional[float]:
+    def _as_float(*keys: str) -> float | None:
         for key in keys:
             value = geocode.get(key)
             if value is None or (isinstance(value, str) and not value.strip()):
@@ -97,8 +98,8 @@ class _ProcessMasterResult(tuple):
 
 def process_and_update_master_data(
     master_data: Iterable[Any],
-    api_data: Dict[str, Any],
-    today_date: Optional[str] = None,
+    api_data: dict[str, Any],
+    today_date: str | None = None,
     *,
     return_seen_ids: bool = False,
 ) -> Any:
@@ -109,9 +110,9 @@ def process_and_update_master_data(
         .get("EstablishmentCollection", {})
         .get("EstablishmentDetail", [])
     )
-    messages: List[str] = []
+    messages: list[str] = []
     if raw_ests is None:
-        api_ests: List[Dict[str, Any]] = []
+        api_ests: list[dict[str, Any]] = []
         messages.append(
             "No 'EstablishmentDetail' found in API response or it was None. "
             "No new establishments from API to process."
@@ -159,7 +160,7 @@ def process_and_update_master_data(
     return res
 
 
-def parse_bq_path(bq_path: str) -> Tuple[str, str, str]:
+def parse_bq_path(bq_path: str) -> tuple[str, str, str]:
     """Parse ``project.dataset.table`` format."""
     parts = bq_path.split(".")
     if len(parts) != 3:

@@ -129,20 +129,22 @@ def test_wait_for_job_cancels_on_timeout():
 def test_to_utc_datetime():
     naive = datetime.datetime(2026, 12, 9, 12, 0)
     utc = bq_client.to_utc_datetime(naive)
-    assert utc == datetime.datetime(2026, 12, 9, 12, 0, tzinfo=datetime.timezone.utc)
+    assert utc == datetime.datetime(2026, 12, 9, 12, 0, tzinfo=datetime.UTC)
     parsed = bq_client.to_utc_datetime("2026-12-09T12:00:00Z")
     assert parsed == utc
     assert bq_client.to_utc_datetime("not-a-date") is None
 
 
 def test_no_corp_google_account_references():
-    from pathlib import Path
+    import shutil
     import subprocess
+    from pathlib import Path
 
     repo_root = Path(__file__).resolve().parents[2]
     forbidden = ("filipegracio@" + "google.com", "filipegracio-" + "genai")
-    tracked = subprocess.check_output(
-        ["git", "ls-files"], cwd=repo_root, text=True
+    git_bin = shutil.which("git") or "git"
+    tracked = subprocess.check_output(  # noqa: S603
+        [git_bin, "ls-files"], cwd=repo_root, text=True
     ).splitlines()
     exts = {".py", ".md", ".sh", ".yaml", ".yml", ".json", ".toml"}
     offenders: list[str] = []

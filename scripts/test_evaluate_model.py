@@ -9,6 +9,7 @@ import re
 
 import pytest
 
+from app.services.bqml_training import build_training_select
 from scripts.evaluate_model import (
     DEFAULT_HOLDOUT_MODULUS,
     HOLDOUT_BUCKET,
@@ -20,7 +21,6 @@ from scripts.evaluate_model import (
     build_match_score_model_sql,
     split_predicate,
 )
-from app.services.bqml_training import build_training_select
 
 PROJECT, DATASET, TABLE = 'p', 'd', 't'
 SOURCE = f'{PROJECT}.{DATASET}.{TABLE}'
@@ -90,7 +90,7 @@ def test_evaluation_uses_the_same_feature_set_as_training():
 
 
 def test_training_uses_train_split_and_evaluation_uses_holdout():
-    statements = dict((name, sql) for name, sql, _ in build_all_statements(PROJECT, DATASET, TABLE, 5))
+    statements = {name: sql for name, sql, _ in build_all_statements(PROJECT, DATASET, TABLE, 5)}
     for name in ('train_boosted_tree', 'train_linear_reg', 'train_match_score_baseline'):
         assert f'!= {HOLDOUT_BUCKET}' in statements[name], name
     for name in (

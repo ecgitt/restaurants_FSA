@@ -1,33 +1,25 @@
 steps:
-  # Step 1: Install dependencies and Run tests
-  - name: 'python:3.11-slim'
+  # Step 1: Install dependencies, run offline tests, and enforce lint gates
+  - name: 'python:3.13-slim'
     id: 'run-tests'
     entrypoint: 'bash'
     args:
       - '-c'
       - |
-        pip install --no-cache-dir -r requirements.txt
-        # The whole repo. `addopts` in pyproject.toml deselects everything
-        # marked `integration`, so this needs no credentials, no network and no
-        # listening port -- and `tests/` stops being the place code goes to rot
-        # unnoticed (D11).
+        pip install --no-cache-dir -r requirements-dev.txt
         python -m pytest
+        ruff check app/ scripts/ skills/
 
-  # Step 2: Build Docker image with commit and UTC build timestamp stamps
+  # Step 2: Build Docker image
   - name: 'gcr.io/cloud-builders/docker'
     id: 'build-image'
-    entrypoint: 'bash'
     args:
-      - '-c'
-      - |
-        BUILD_TS=$$(date -u +"%Y-%m-%d %H:%M UTC")
-        docker build \
-          --build-arg COMMIT_SHA=$COMMIT_SHA \
-          --build-arg BUILD_TIMESTAMP="$$BUILD_TS" \
-          -t "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$COMMIT_SHA" \
-          -t "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:latest" \
-          .
-
+      - 'build'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$COMMIT_SHA'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:latest'
+      - '.'
 
   # Step 3: Push Docker image to Artifact Registry
   - name: 'gcr.io/cloud-builders/docker'
@@ -37,22 +29,7 @@ steps:
       - '--all-tags'
       - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}'
 
-  # Step 4: Deploy to Cloud Run
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
-    id: 'deploy-cloud-run'
-    entrypoint: 'gcloud'
-    args:
-      - 'run'
-      - 'deploy'
-      - '${_SERVICE_NAME}'
-      - '--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$COMMIT_SHA'
-      - '--region=${_REGION}'
-      - '--platform=managed'
-      - '--memory=2Gi'
-      - '--set-secrets=GOOGLE_MAPS_API_KEY=maps-key:latest'
-      - '--quiet'
-
-  # Step 5: Keep the weekly FSA ingestion Cloud Run Job on the same image
+  # Step 4: Keep the weekly FSA ingestion Cloud Run Job on the same image
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     id: 'update-fetch-weekly-job'
     entrypoint: 'gcloud'
@@ -64,6 +41,8 @@ steps:
       - '--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$COMMIT_SHA'
       - '--region=${_REGION}'
       - '--memory=1Gi'
+      - '--task-timeout=3600s'
+      - '--service-account=fsa-fetch-weekly-sa@${PROJECT_ID}.iam.gserviceaccount.com'
       - '--command=python'
       - '--args=-m,app.cron.fetch_weekly'
       - '--set-env-vars=GOOGLE_CLOUD_PROJECT=$PROJECT_ID'

@@ -10,6 +10,7 @@ Every test that exercises the pre-flight passes `dry_run=False`, and that is
 load-bearing rather than incidental: a dry run does not reach the pre-flight at
 all. `TestADryRunSpendsNothing` is why.
 """
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 from app.services.bqml_training import train_model
@@ -19,7 +20,8 @@ class DummyRow:
     def __init__(self, fhrsid, maps_rating=4.5, maps_lookup_at='2026-01-01 00:00:00+00:00',
                  gemini_insights_structured='{"match_score": 80}',
                  postcode='SW16 1AA', d_postcode='SW16 1AA',
-                 gemini_profiled_at='2026-01-01 00:00:00+00:00'):
+                 gemini_profiled_at='2026-01-01 00:00:00+00:00',
+                 has_stage2_pillars=True):
         self.fhrsid = fhrsid
         self.maps_rating = maps_rating
         self.maps_lookup_at = maps_lookup_at
@@ -28,6 +30,7 @@ class DummyRow:
         self.gemini_profiled_at = gemini_profiled_at
         self.postcode = postcode
         self.d_postcode = d_postcode
+        self.has_stage2_pillars = has_stage2_pillars
 
 
 def _mock_client(rows):
@@ -165,9 +168,13 @@ class TestADryRunSpendsNothing:
     for precisely when they are unsure what a run will do.
     """
 
-    _ALL_MISSING = dict(maps_rating=None, maps_lookup_at=None,
-                        gemini_insights_structured=None, gemini_profiled_at=None,
-                        d_postcode=None)
+    _ALL_MISSING: ClassVar[dict[str, None]] = {
+        'maps_rating': None,
+        'maps_lookup_at': None,
+        'gemini_insights_structured': None,
+        'gemini_profiled_at': None,
+        'd_postcode': None,
+    }
 
     @patch('app.services.bqml_training.enrich_postcodes')
     @patch('app.services.bqml_training.execute_gemini_enrichment')
@@ -367,6 +374,7 @@ class TestStrictPreFlightGateAndOrdering:
         self, mock_bq, mock_gemini
     ):
         import pytest
+
         from app.core.profile_freshness import PreFlightEnrichmentError
 
         client = _mock_client(
@@ -386,6 +394,7 @@ class TestStrictPreFlightGateAndOrdering:
         self, mock_bq, mock_maps
     ):
         import pytest
+
         from app.core.profile_freshness import PreFlightEnrichmentError
 
         client = _mock_client([DummyRow('1', maps_lookup_at=None)])
@@ -403,6 +412,7 @@ class TestStrictPreFlightGateAndOrdering:
         self, mock_bq, mock_gemini
     ):
         import pytest
+
         from app.core.profile_freshness import PreFlightEnrichmentError
 
         # 20 rows missing profiles initially; after enrichment, 2 are still missing (10% > 5%)
