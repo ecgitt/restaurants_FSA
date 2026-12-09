@@ -77,9 +77,20 @@ CARRY_OVER_NULL_ONLY_COLUMNS: Tuple[str, ...] = (
 
 
 def _gcloud_token_client(project_id: str) -> bigquery.Client:
-    """Build a BigQuery client backed by `gcloud auth print-access-token`."""
+    """Build a BigQuery client backed by `gcloud auth print-access-token` for altostrat."""
+    import os
+    import shutil
+
+    account = os.environ.get("GCP_ACCOUNT", "admin@filipegracio.altostrat.com").strip()
+    if not account.endswith("@filipegracio.altostrat.com"):
+        raise ValueError(f"Refusing non-altostrat account {account!r}")
+    gcloud_bin = shutil.which("gcloud") or "gcloud"
+    env = dict(os.environ)
+    env["CLOUDSDK_CORE_ACCOUNT"] = account
+    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     token = subprocess.check_output(
-        ["gcloud", "auth", "print-access-token", "filipegracio@google.com"],
+        [gcloud_bin, "auth", "print-access-token", account],
+        env=env,
         text=True,
     ).strip()
     creds = oauth2_credentials.Credentials(token=token)

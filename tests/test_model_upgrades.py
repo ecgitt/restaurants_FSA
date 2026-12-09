@@ -55,6 +55,7 @@ def test_bq_utils_query_generates_gemini_3_8_flash_endpoint(mock_client_cls):
         project_id="test-proj",
         dataset_id="test-dataset",
         master_table_id="test-master",
+        fhrsids=["123"],
     )
     assert success is True
     # Check that the second query (SCRIPT_GENERATE_INSIGHTS) references gemini-3.8-flash

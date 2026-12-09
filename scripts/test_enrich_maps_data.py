@@ -70,9 +70,39 @@ def test_places_hit_still_writes_coordinates(mock_bq, mock_post, _sleep):
 
     enrich_restaurants_by_fhrsid(fhrsids=['123'])
 
-    merge = _merge_query(client)
-    assert '51.42' in merge
-    assert '-0.12' in merge
+    loaded_rows = client.load_table_from_json.call_args.args[0]
+    assert loaded_rows[0]['latitude'] == 51.42
+    assert loaded_rows[0]['longitude'] == -0.12
+    assert client.delete_table.called
+
+
+@patch('scripts.enrich_maps_data.time.sleep')
+@patch('scripts.enrich_maps_data.requests.post')
+@patch('scripts.enrich_maps_data.bigquery.Client')
+def test_places_free_price_level_zero_and_special_chars_preserved(mock_bq, mock_post, _sleep):
+    """PRICE_LEVEL_FREE (0) must not be coerced to NULL, and quotes/backslashes must load safely."""
+    client = _mock_client([DummyRow(fhrsid="123", BusinessName="O'Brien's \\ Grill")])
+    mock_bq.return_value = client
+    mock_post.return_value = _response({
+        "places": [{
+            "priceLevel": "PRICE_LEVEL_FREE",
+            "rating": 4.4,
+            "userRatingCount": 88,
+            "googleMapsUri": "https://maps.google.com/?q=O'Brien's\\Grill",
+            "websiteUri": "https://obriens.example/\\menu",
+            "types": ["restaurant"],
+        }]
+    })
+
+    enrich_restaurants_by_fhrsid(fhrsids=['123'])
+
+    loaded_rows = client.load_table_from_json.call_args.args[0]
+    assert loaded_rows[0]['price_level'] == 0
+    assert loaded_rows[0]['maps_url'] == "https://maps.google.com/?q=O'Brien's\\Grill"
+    assert loaded_rows[0]['website_url'] == "https://obriens.example/\\menu"
+    temp_table = client.create_table.call_args.args[0]
+    assert temp_table.expires is not None
+    client.delete_table.assert_called_once()
 
 
 @patch('scripts.enrich_maps_data.time.sleep')
@@ -158,7 +188,6 @@ def test_places_http_call_passes_explicit_timeout(mock_bq, mock_post, _sleep):
     enrich_restaurants_by_fhrsid(fhrsids=['123'])
 
     assert mock_post.call_args.kwargs.get('timeout') == 10
-    select_job = client.query.side_effect  # already consumed; check mock calls
     assert client.query.call_count == 2
 
 

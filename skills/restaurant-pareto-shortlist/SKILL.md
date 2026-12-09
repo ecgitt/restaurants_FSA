@@ -20,7 +20,7 @@ Produces a single commentable shortlist artifact with an embedded interactive **
 ## Workflow
 
 ### Step 1: Confirm target meal window
-When planning a specific upcoming meal without explicit times, inspect Google Calendar (`gcalendar readonly events --date YYYY-MM-DD`, including the family calendar) so target-day hours match the real slot.
+When planning a specific upcoming meal without explicit times, inspect Google Calendar via the `calendar_google_calendar` MCP tool (`list_events` for the target date range, including the family calendar) so target-day hours match the real slot.
 
 ### Step 2: Run the Pareto builder script
 Run [build_pareto_shortlist.py](file:///usr/local/google/home/filipegracio/Personal/restaurants_FSA/skills/restaurant-pareto-shortlist/scripts/build_pareto_shortlist.py) from the repository root using `.venv/bin/python`:
@@ -32,7 +32,7 @@ Run [build_pareto_shortlist.py](file:///usr/local/google/home/filipegracio/Perso
 ```
 
 What the script does:
-- Queries `filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master` via `filipegracio@google.com` access token (`--label datacloud:jetski`).
+- Queries `filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master` via `admin@filipegracio.altostrat.com` (`--label datacloud:jetski`).
 - Computes exact active-row `visit_voi_score` and Haversine/outcode distances from Streatham (`51.4309, -0.1257`, overrideable via `--anchor-lat` / `--anchor-lon`).
 - Deduplicates against all `visited` venues and duplicate Maps URLs / normalized `(name, area)` pairs.
 - Verifies live Google Places status, target-day opening hours, Maps CIDs, and live ratings in parallel for top `Visit VoI`, top `Predicted Rating`, and frontier candidates (pass `--places-cache <json>` to reuse same-day checks, or `--skip-places` for offline BigQuery-only runs).

@@ -102,6 +102,170 @@ def log_insight_conformance(
         return None
 
 
+def _resolve_recent_fhrsids(
+    client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    master_table_id: str,
+    days_recent: int,
+    excluded_locations: Optional[List[str]],
+    query_timeout: Optional[float],
+) -> List[str]:
+    excl_clause = ""
+    params: List[Any] = [bigquery.ScalarQueryParameter("days_recent", "INT64", int(days_recent))]
+    if excluded_locations:
+        excl_clause = "AND localauthorityname NOT IN UNNEST(@excluded_locations)"
+        params.append(
+            bigquery.ArrayQueryParameter(
+                "excluded_locations", "STRING", [str(loc) for loc in excluded_locations]
+            )
+        )
+    # `in_scope IS NOT FALSE`, not `IS TRUE`: every row arrives untriaged
+    # and profiling is usually what decides the question.
+    select_sql = (
+        f"SELECT CAST(fhrsid AS STRING) AS fhrsid "
+        f"FROM `{project_id}.{dataset_id}.{master_table_id}` "
+        f"WHERE DATE_DIFF(CURRENT_DATE(), first_seen, DAY) < @days_recent "
+        f"AND in_scope IS NOT FALSE "
+        f"AND fsa_status IS DISTINCT FROM 'delisted' {excl_clause}"
+    )
+    job = client.query(select_sql, job_config=bigquery.QueryJobConfig(query_parameters=params))
+    rows = _wait_for_job(job, timeout=query_timeout)
+    resolved: List[str] = []
+    for row in rows or ():
+        fid = row.get("fhrsid") if isinstance(row, dict) else getattr(row, "fhrsid", None)
+        if fid is not None and str(fid).strip():
+            resolved.append(str(fid).strip())
+    return resolved
+
+
+def _execute_single_gemini_batch(
+    client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    master_table_id: str,
+    connection_id: str,
+    model_endpoint: str,
+    batch_ids: List[str],
+    query_timeout: Optional[float],
+) -> Tuple[int, bool]:
+    # Per-run names: these scratch tables sit in the production dataset, and two
+    # overlapping runs sharing `recents` would each profile the other's selection.
+    run_id = uuid.uuid4().hex[:12]
+    recents_table_id = f"recents_{run_id}"
+    insights_table_id = f"genairesults_temp_{run_id}"
+    escaped = [_sql_quote(f) for f in batch_ids]
+    filter_condition = (
+        f"CAST(fhrsid AS STRING) IN ({', '.join(escaped)}) "
+        f"AND fsa_status IS DISTINCT FROM 'delisted'"
+    )
+    try:
+        q_recents = SCRIPT_IDENTIFY_RECENTS.format(
+            project_id=project_id,
+            dataset_id=dataset_id,
+            source_table=master_table_id,
+            target_table_recents=recents_table_id,
+            filter_condition=filter_condition,
+        )
+        _wait_for_job(client.query(q_recents), timeout=query_timeout)
+
+        q_insights = SCRIPT_GENERATE_INSIGHTS.format(
+            project_id=project_id,
+            dataset_id=dataset_id,
+            source_table_recents=recents_table_id,
+            target_table_insights=insights_table_id,
+            connection_id=connection_id,
+            model_endpoint=model_endpoint,
+            model_params_json=MODEL_PARAMS_JSON,
+        )
+        _wait_for_job(client.query(q_insights), timeout=query_timeout)
+
+        log_insight_conformance(client, project_id, dataset_id, insights_table_id)
+
+        q_merge = SCRIPT_MERGE_INSIGHTS.format(
+            project_id=project_id,
+            dataset_id=dataset_id,
+            source_table_insights=insights_table_id,
+            target_table_master=master_table_id,
+        )
+        job = client.query(q_merge)
+        _wait_for_job(job, timeout=query_timeout)
+        dml_rows = getattr(job, "num_dml_affected_rows", None)
+        if isinstance(dml_rows, int):
+            return dml_rows, True
+        return len(batch_ids), False
+    finally:
+        for temp_table_id in (recents_table_id, insights_table_id):
+            try:
+                client.delete_table(f"{project_id}.{dataset_id}.{temp_table_id}", not_found_ok=True)
+            except Exception as e:
+                logger.warning(f"Could not drop temp table {temp_table_id}: {e}")
+
+
+def _run_gemini_batch_with_recovery(
+    client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    master_table_id: str,
+    connection_id: str,
+    model_endpoint: str,
+    batch_ids: List[str],
+    query_timeout: Optional[float],
+    retried_singles: Set[str],
+    progress_callback: Optional[Callable[[str], None]] = None,
+) -> Tuple[int, bool, List[str]]:
+    try:
+        merged, tracked = _execute_single_gemini_batch(
+            client,
+            project_id,
+            dataset_id,
+            master_table_id,
+            connection_id,
+            model_endpoint,
+            batch_ids,
+            query_timeout,
+        )
+        return merged, tracked, []
+    except TimeoutError as e:
+        if len(batch_ids) > 1:
+            mid = len(batch_ids) // 2
+            left_ids, right_ids = batch_ids[:mid], batch_ids[mid:]
+            logger.warning(
+                "Gemini batch of %d rows timed out (%s); bisecting into %d + %d.",
+                len(batch_ids),
+                e,
+                len(left_ids),
+                len(right_ids),
+            )
+            if progress_callback:
+                progress_callback(
+                    f"⏳ Batch of {len(batch_ids)} timed out; splitting into {len(left_ids)} + {len(right_ids)}..."
+                )
+            left_m, left_t, left_f = _run_gemini_batch_with_recovery(
+                client, project_id, dataset_id, master_table_id, connection_id,
+                model_endpoint, left_ids, query_timeout, retried_singles, progress_callback,
+            )
+            right_m, right_t, right_f = _run_gemini_batch_with_recovery(
+                client, project_id, dataset_id, master_table_id, connection_id,
+                model_endpoint, right_ids, query_timeout, retried_singles, progress_callback,
+            )
+            return left_m + right_m, (left_t or right_t), left_f + right_f
+
+        fid = batch_ids[0]
+        if fid not in retried_singles:
+            retried_singles.add(fid)
+            logger.warning("Single-row Gemini timeout for fhrsid=%s (%s); retrying once.", fid, e)
+            return _run_gemini_batch_with_recovery(
+                client, project_id, dataset_id, master_table_id, connection_id,
+                model_endpoint, batch_ids, query_timeout, retried_singles, progress_callback,
+            )
+        logger.error("Single-row Gemini timeout persisted for fhrsid=%s (%s); skipping.", fid, e)
+        return 0, False, [fid]
+    except Exception as e:
+        logger.error("Error during Gemini enrichment for %d row(s) (%s): %s", len(batch_ids), batch_ids, e)
+        return 0, False, list(batch_ids)
+
+
 def execute_gemini_enrichment(
     project_id: str,
     dataset_id: str,
@@ -118,117 +282,87 @@ def execute_gemini_enrichment(
 ) -> bool:
     """Orchestrates the Gemini enrichment process using BigQuery SQL scripts.
 
-    When `fhrsids` exceeds `batch_size`, chunks execution into bounded batches
-    with a per-step `query_timeout` (cancelling stalled BigQuery jobs) and
-    verifies that at least 95% of targeted rows were merged.
+    Chunks execution into bounded batches with a per-step `query_timeout`,
+    bisects timed-out batches (`N -> N//2` down to `1` row with 1 retry),
+    continues across batches, and enforces the 5% fail-closed completion gate.
     """
     client = bigquery.Client(project=project_id)
     effective_batch_size = max(1, int(batch_size))
-    if fhrsids:
-        batches: List[Optional[List[str]]] = [
-            fhrsids[i : i + effective_batch_size]
-            for i in range(0, len(fhrsids), effective_batch_size)
-        ]
+
+    if fhrsids is None:
+        if progress_callback:
+            progress_callback("✨ Resolving recent unprofiled restaurants for Gemini enrichment...")
+        target_fhrsids = _resolve_recent_fhrsids(
+            client,
+            project_id,
+            dataset_id,
+            master_table_id,
+            days_recent,
+            excluded_locations,
+            query_timeout,
+        )
     else:
-        batches = [None]
+        target_fhrsids = [str(f).strip() for f in fhrsids if f is not None and str(f).strip()]
+
+    if not target_fhrsids:
+        return True
+
+    batches = [
+        target_fhrsids[i : i + effective_batch_size]
+        for i in range(0, len(target_fhrsids), effective_batch_size)
+    ]
 
     total_merged = 0
     tracked_dml_counts = False
+    failed_fhrsids: List[str] = []
+    retried_singles: Set[str] = set()
+    total_target = len(target_fhrsids)
 
     for batch_idx, batch_ids in enumerate(batches, start=1):
-        # Per-run names: these scratch tables sit in the production dataset, and two
-        # overlapping runs sharing `recents` would each profile the other's selection.
-        run_id = uuid.uuid4().hex[:12]
-        recents_table_id, insights_table_id = f"recents_{run_id}", f"genairesults_temp_{run_id}"
         batch_start_ts = time.monotonic()
-        try:
-            if batch_ids is not None:
-                start_row = (batch_idx - 1) * effective_batch_size + 1
-                end_row = start_row + len(batch_ids) - 1
-                total_target = len(fhrsids) if fhrsids else len(batch_ids)
-                if progress_callback:
-                    progress_callback(
-                        f"✨ Regenerating Gemini profiles: batch {batch_idx}/{len(batches)} "
-                        f"({len(batch_ids)} restaurant(s), rows {start_row}–{end_row} of {total_target})..."
-                    )
-                escaped = [_sql_quote(f) for f in batch_ids]
-                filter_condition = (
-                    f"CAST(fhrsid AS STRING) IN ({', '.join(escaped)}) "
-                    f"AND fsa_status IS DISTINCT FROM 'delisted'"
-                )
-            else:
-                if progress_callback:
-                    progress_callback("✨ Running Gemini enrichment for recent restaurants...")
-                excl_clause = ""
-                if excluded_locations:
-                    escaped_locs = [_sql_quote(l) for l in excluded_locations]
-                    excl_clause = f"AND localauthorityname NOT IN ({', '.join(escaped_locs)})"
-                # `in_scope IS NOT FALSE`, not `IS TRUE`: every row arrives untriaged
-                # and profiling is usually what decides the question, so `IS TRUE`
-                # would mean a new restaurant is never looked at. What this does
-                # exclude is the already-answered no -- a cafe or a bakery, judged
-                # by triage or by an earlier profile, which there is no reason to
-                # pay to profile again. It replaces `manual_review IN (...)`, a
-                # free-text column whose dominant value is 'rejected' on 9,348 rows
-                # that are in scope.
-                filter_condition = (
-                    f"DATE_DIFF(CURRENT_DATE(), first_seen, DAY) < {days_recent} "
-                    f"AND in_scope IS NOT FALSE "
-                    f"AND fsa_status IS DISTINCT FROM 'delisted' {excl_clause}"
-                )
-
-            q_recents = SCRIPT_IDENTIFY_RECENTS.format(
-                project_id=project_id, dataset_id=dataset_id, source_table=master_table_id,
-                target_table_recents=recents_table_id, filter_condition=filter_condition
+        start_row = (batch_idx - 1) * effective_batch_size + 1
+        end_row = start_row + len(batch_ids) - 1
+        if progress_callback:
+            progress_callback(
+                f"✨ Regenerating Gemini profiles: batch {batch_idx}/{len(batches)} "
+                f"({len(batch_ids)} restaurant(s), rows {start_row}–{end_row} of {total_target})..."
             )
-            _wait_for_job(client.query(q_recents), timeout=query_timeout)
-
-            q_insights = SCRIPT_GENERATE_INSIGHTS.format(
-                project_id=project_id, dataset_id=dataset_id, source_table_recents=recents_table_id,
-                target_table_insights=insights_table_id, connection_id=connection_id,
-                model_endpoint=model_endpoint, model_params_json=MODEL_PARAMS_JSON
+        merged_in_batch, batch_tracked, batch_failed = _run_gemini_batch_with_recovery(
+            client,
+            project_id,
+            dataset_id,
+            master_table_id,
+            connection_id,
+            model_endpoint,
+            batch_ids,
+            query_timeout,
+            retried_singles,
+            progress_callback,
+        )
+        total_merged += merged_in_batch
+        if batch_tracked:
+            tracked_dml_counts = True
+        failed_fhrsids.extend(batch_failed)
+        batch_elapsed = time.monotonic() - batch_start_ts
+        if progress_callback and not batch_failed:
+            done_count = total_merged if tracked_dml_counts else min(total_target, batch_idx * effective_batch_size)
+            progress_callback(
+                f"✅ Gemini batch {batch_idx}/{len(batches)} merged: {merged_in_batch} row(s) updated in {batch_elapsed:.1f}s ({done_count}/{total_target} complete)"
             )
-            _wait_for_job(client.query(q_insights), timeout=query_timeout)
 
-            log_insight_conformance(client, project_id, dataset_id, insights_table_id)
+    allowed_failures = max_allowed_enrichment_failures(total_target)
+    if len(failed_fhrsids) > allowed_failures:
+        logger.error(
+            f"Gemini enrichment failed for {len(failed_fhrsids)}/{total_target} rows "
+            f"(allowed <= {allowed_failures}): {failed_fhrsids[:20]}"
+        )
+        return False
 
-            q_merge = SCRIPT_MERGE_INSIGHTS.format(
-                project_id=project_id, dataset_id=dataset_id, source_table_insights=insights_table_id,
-                target_table_master=master_table_id
-            )
-            job = client.query(q_merge)
-            _wait_for_job(job, timeout=query_timeout)
-            dml_rows = getattr(job, "num_dml_affected_rows", None)
-            if isinstance(dml_rows, int):
-                tracked_dml_counts = True
-                total_merged += dml_rows
-                merged_in_batch = dml_rows
-            else:
-                merged_in_batch = len(batch_ids) if batch_ids is not None else 0
-            batch_elapsed = time.monotonic() - batch_start_ts
-            if progress_callback and batch_ids is not None:
-                total_target = len(fhrsids) if fhrsids else len(batch_ids)
-                done_count = total_merged if tracked_dml_counts else min(total_target, batch_idx * effective_batch_size)
-                progress_callback(
-                    f"✅ Gemini batch {batch_idx}/{len(batches)} merged: {merged_in_batch} row(s) updated in {batch_elapsed:.1f}s ({done_count}/{total_target} complete)"
-                )
-        except Exception as e:
-            logger.error(f"Error during Gemini enrichment (batch {batch_idx}/{len(batches)}): {e}")
-            return False
-        finally:
-            for temp_table_id in (recents_table_id, insights_table_id):
-                try:
-                    client.delete_table(f"{project_id}.{dataset_id}.{temp_table_id}", not_found_ok=True)
-                except Exception as e:
-                    # The table expires on its own; a failed drop is not worth failing the run.
-                    logger.warning(f"Could not drop temp table {temp_table_id}: {e}")
-
-    if fhrsids and tracked_dml_counts:
-        allowed_failures = max_allowed_enrichment_failures(len(fhrsids))
-        shortfall = len(fhrsids) - total_merged
+    if tracked_dml_counts:
+        shortfall = total_target - total_merged
         if shortfall > allowed_failures:
             logger.error(
-                f"Gemini enrichment merged only {total_merged}/{len(fhrsids)} profiles "
+                f"Gemini enrichment merged only {total_merged}/{total_target} profiles "
                 f"({shortfall} failed/NULL, allowed <= {allowed_failures})."
             )
             return False
@@ -886,70 +1020,103 @@ def touch_seen_fhrsids(
     client = bigquery.Client(project=project_id)
 
     if rating_updates:
-        structs: List[str] = []
+        payload: List[Dict[str, Any]] = []
         for fid in clean_ids:
             upd = rating_updates.get(fid) or {}
             rv = upd.get("ratingvalue")
             nrp = upd.get("newratingpending")
             lat_val = upd.get("latitude")
             lon_val = upd.get("longitude")
-            rv_sql = _sql_quote(str(rv).strip()) if rv is not None and str(rv).strip() else "CAST(NULL AS STRING)"
+            rv_clean = str(rv).strip() if rv is not None and str(rv).strip() else None
             if isinstance(nrp, bool):
-                nrp_sql = "TRUE" if nrp else "FALSE"
+                nrp_clean: Optional[bool] = nrp
             elif isinstance(nrp, str) and nrp.strip().lower() in ("true", "false"):
-                nrp_sql = "TRUE" if nrp.strip().lower() == "true" else "FALSE"
+                nrp_clean = nrp.strip().lower() == "true"
             else:
-                nrp_sql = "CAST(NULL AS BOOL)"
-            lat_sql = (
-                f"CAST({float(lat_val)} AS FLOAT64)"
+                nrp_clean = None
+            lat_clean = (
+                float(lat_val)
                 if isinstance(lat_val, (int, float)) and not isinstance(lat_val, bool)
-                else "CAST(NULL AS FLOAT64)"
+                else None
             )
-            lon_sql = (
-                f"CAST({float(lon_val)} AS FLOAT64)"
+            lon_clean = (
+                float(lon_val)
                 if isinstance(lon_val, (int, float)) and not isinstance(lon_val, bool)
-                else "CAST(NULL AS FLOAT64)"
+                else None
             )
-            structs.append(
-                f"STRUCT({_sql_quote(fid)} AS fhrsid, {rv_sql} AS ratingvalue, {nrp_sql} AS newratingpending, {lat_sql} AS latitude, {lon_sql} AS longitude)"
+            payload.append({
+                "fhrsid": fid,
+                "ratingvalue": rv_clean,
+                "newratingpending": nrp_clean,
+                "latitude": lat_clean,
+                "longitude": lon_clean,
+            })
+
+        touch_schema = [
+            bigquery.SchemaField("fhrsid", "STRING"),
+            bigquery.SchemaField("ratingvalue", "STRING"),
+            bigquery.SchemaField("newratingpending", "BOOL"),
+            bigquery.SchemaField("latitude", "FLOAT64"),
+            bigquery.SchemaField("longitude", "FLOAT64"),
+        ]
+        temp_table_ref = f"{project_id}.{dataset_id}.temp_touch_seen_{uuid.uuid4().hex[:12]}"
+        try:
+            temp_table = bigquery.Table(temp_table_ref, schema=touch_schema)
+            temp_table.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+            client.create_table(temp_table, exists_ok=True)
+            load_cfg = bigquery.LoadJobConfig(
+                schema=touch_schema,
+                write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
             )
-        unnest_sql = ", ".join(structs)
-        sql = f"""
-        MERGE `{table_ref}` AS T
-        USING (SELECT * FROM UNNEST([{unnest_sql}])) AS S
-        ON T.fhrsid = S.fhrsid
-        WHEN MATCHED THEN
-          UPDATE SET
-            last_seen = @today,
-            fsa_status = 'active',
-            delisted_at = NULL,
-            ratingvalue = COALESCE(S.ratingvalue, T.ratingvalue),
-            newratingpending = COALESCE(S.newratingpending, T.newratingpending),
-            latitude = COALESCE(T.latitude, S.latitude),
-            longitude = COALESCE(T.longitude, S.longitude)
-        """
-        job_config = bigquery.QueryJobConfig(
-            query_parameters=[
-                bigquery.ScalarQueryParameter("today", "DATE", today_str),
-            ]
-        )
-    else:
-        sql = f"""
-        MERGE `{table_ref}` AS T
-        USING (SELECT id AS fhrsid FROM UNNEST(@ids) AS id) AS S
-        ON T.fhrsid = S.fhrsid
-        WHEN MATCHED THEN
-          UPDATE SET
-            last_seen = @today,
-            fsa_status = 'active',
-            delisted_at = NULL
-        """
-        job_config = bigquery.QueryJobConfig(
-            query_parameters=[
-                bigquery.ArrayQueryParameter("ids", "STRING", clean_ids),
-                bigquery.ScalarQueryParameter("today", "DATE", today_str),
-            ]
-        )
+            _wait_for_job(
+                client.load_table_from_json(payload, temp_table_ref, job_config=load_cfg),
+                timeout=GEMINI_BQ_TIMEOUT_SECONDS,
+            )
+            sql = f"""
+            MERGE `{table_ref}` AS T
+            USING `{temp_table_ref}` AS S
+            ON T.fhrsid = S.fhrsid
+            WHEN MATCHED THEN
+              UPDATE SET
+                last_seen = @today,
+                fsa_status = 'active',
+                delisted_at = NULL,
+                ratingvalue = COALESCE(S.ratingvalue, T.ratingvalue),
+                newratingpending = COALESCE(S.newratingpending, T.newratingpending),
+                latitude = COALESCE(T.latitude, S.latitude),
+                longitude = COALESCE(T.longitude, S.longitude)
+            """
+            job_config = bigquery.QueryJobConfig(
+                query_parameters=[
+                    bigquery.ScalarQueryParameter("today", "DATE", today_str),
+                ]
+            )
+            job = client.query(sql, job_config=job_config)
+            _wait_for_job(job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
+            affected = getattr(job, "num_dml_affected_rows", None)
+            return int(affected) if isinstance(affected, int) else len(clean_ids)
+        finally:
+            try:
+                client.delete_table(temp_table_ref, not_found_ok=True)
+            except Exception as cleanup_exc:
+                logger.warning("Could not drop temp table %s: %s", temp_table_ref, cleanup_exc)
+
+    sql = f"""
+    MERGE `{table_ref}` AS T
+    USING (SELECT id AS fhrsid FROM UNNEST(@ids) AS id) AS S
+    ON T.fhrsid = S.fhrsid
+    WHEN MATCHED THEN
+      UPDATE SET
+        last_seen = @today,
+        fsa_status = 'active',
+        delisted_at = NULL
+    """
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[
+            bigquery.ArrayQueryParameter("ids", "STRING", clean_ids),
+            bigquery.ScalarQueryParameter("today", "DATE", today_str),
+        ]
+    )
     job = client.query(sql, job_config=job_config)
     _wait_for_job(job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
     affected = getattr(job, "num_dml_affected_rows", None)

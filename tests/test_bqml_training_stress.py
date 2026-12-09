@@ -7,7 +7,7 @@ pytestmark = pytest.mark.integration
 
 def test_sql_injection_model_name():
     _, default_project = google.auth.default()
-    project = default_project or "filipegracio-genai"
+    project = default_project or "filipegracio-ai-learning"
     malicious_model_name = "test_model`; SELECT 1; --"
     try:
         train_model(

@@ -317,6 +317,26 @@ class TestLivenessInWeeklyCron(unittest.TestCase):
         sql = mock_client.query.call_args.args[0]
         self.assertIn("GROUP BY ROUND(latitude, 4), ROUND(longitude, 4)", sql)
 
+    @patch('app.cron.fetch_weekly.bigquery.Client')
+    def test_get_config_params_propagates_bigquery_errors(self, mock_client_cls):
+        """D-23: reading config errors must raise so main() exits non-zero rather than thinking cron is paused."""
+        mock_client = mock_client_cls.return_value
+        mock_job = MagicMock()
+        mock_job.result.side_effect = RuntimeError("403 Forbidden")
+        mock_client.query.return_value = mock_job
+
+        with self.assertRaises(RuntimeError):
+            fetch_weekly.get_config_params()
+
+    def test_run_sync_for_config_raises_on_invalid_config(self):
+        for bad_cfg in [
+            {'latitude': 51.5, 'longitude': -0.1, 'target_bq_table': 'bad'},
+            {'latitude': None, 'longitude': -0.1, 'target_bq_table': 'p.d.t'},
+            {'latitude': 'not-a-float', 'longitude': -0.1, 'target_bq_table': 'p.d.t'},
+        ]:
+            with self.assertRaises(ValueError):
+                fetch_weekly.run_sync_for_config(bad_cfg)
+
     @patch('app.cron.fetch_weekly.candidates_for_liveness_check', return_value=[])
     @patch('app.cron.fetch_weekly.touch_seen_fhrsids', return_value=1)
     @patch('app.cron.fetch_weekly.process_and_update_master_data')

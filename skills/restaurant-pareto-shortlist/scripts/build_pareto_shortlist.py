@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,8 @@ from app.core.data_processing import calculate_restaurant_priority
 
 DEFAULT_PROJECT = "filipegracio-ai-learning"
 DEFAULT_TABLE = "filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master"
-DEFAULT_ACCOUNT = "filipegracio@google.com"
+DEFAULT_ACCOUNT = os.environ.get("GCP_ACCOUNT", "admin@filipegracio.altostrat.com")
+_TABLE_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
 DEFAULT_ANCHOR_LAT = 51.4309  # SW16 2BG
 DEFAULT_ANCHOR_LON = -0.1257
 BQ_LABELS = {"datacloud": "jetski"}
@@ -265,9 +267,17 @@ def assign_pareto_layers(
     return layers
 
 
+def _validate_account(account: str) -> str:
+    acct = account.strip()
+    if not acct.endswith("@filipegracio.altostrat.com"):
+        raise ValueError(f"Refusing non-altostrat account {acct!r}; expected @filipegracio.altostrat.com")
+    return acct
+
+
 def _gcloud_env(account: str) -> dict:
+    acct = _validate_account(account)
     env = dict(os.environ)
-    env["CLOUDSDK_CORE_ACCOUNT"] = account
+    env["CLOUDSDK_CORE_ACCOUNT"] = acct
     env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     prev = env.get("CLOUDSDK_METRICS_ENVIRONMENT", "")
     if "datacloud.jetski" not in prev:
@@ -276,9 +286,11 @@ def _gcloud_env(account: str) -> dict:
 
 
 def make_bq_client(project_id: str, account: str) -> bigquery.Client:
+    acct = _validate_account(account)
+    gcloud_bin = shutil.which("gcloud") or "gcloud"
     token = subprocess.check_output(
-        ["gcloud", "auth", "print-access-token", account],
-        env=_gcloud_env(account),
+        [gcloud_bin, "auth", "print-access-token", acct],
+        env=_gcloud_env(acct),
         text=True,
     ).strip()
     return bigquery.Client(
@@ -288,12 +300,14 @@ def make_bq_client(project_id: str, account: str) -> bigquery.Client:
 
 
 def get_maps_key(project_id: str, account: str) -> str:
+    acct = _validate_account(account)
+    gcloud_bin = shutil.which("gcloud") or "gcloud"
     return subprocess.check_output(
         [
-            "gcloud", "secrets", "versions", "access", "latest",
+            gcloud_bin, "secrets", "versions", "access", "latest",
             "--secret=maps-key", f"--project={project_id}",
         ],
-        env=_gcloud_env(account),
+        env=_gcloud_env(acct),
         text=True,
     ).strip()
 
@@ -410,6 +424,8 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
     start_min = parse_hhmm(args.start)
     end_min = parse_hhmm(args.end)
 
+    if not _TABLE_RE.match(args.table.strip()):
+        raise ValueError(f"Invalid BigQuery table identifier: {args.table!r}")
     client = make_bq_client(args.project, args.account)
     query = f"""
     SELECT

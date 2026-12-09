@@ -950,10 +950,16 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
         from app.services.bq_utils import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
-        recents_job = MagicMock()
-        stalled_insights_job = MagicMock()
-        stalled_insights_job.result.side_effect = TimeoutError("AI.GENERATE timed out after 180s")
-        mock_client.query.side_effect = [recents_job, stalled_insights_job]
+        recents_job_1 = MagicMock()
+        stalled_insights_1 = MagicMock()
+        stalled_insights_1.result.side_effect = TimeoutError("AI.GENERATE timed out after 180s")
+        recents_job_2 = MagicMock()
+        stalled_insights_2 = MagicMock()
+        stalled_insights_2.result.side_effect = TimeoutError("AI.GENERATE timed out on retry")
+        mock_client.query.side_effect = [
+            recents_job_1, stalled_insights_1,
+            recents_job_2, stalled_insights_2,
+        ]
 
         ok = execute_gemini_enrichment(
             project_id='p',
@@ -964,10 +970,99 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
         )
 
         self.assertFalse(ok)
-        recents_job.result.assert_called_once_with(timeout=180.0)
-        stalled_insights_job.result.assert_called_once_with(timeout=180.0)
-        stalled_insights_job.cancel.assert_called_once()
-        self.assertEqual(mock_client.delete_table.call_count, 2)
+        recents_job_1.result.assert_called_once_with(timeout=180.0)
+        stalled_insights_1.result.assert_called_once_with(timeout=180.0)
+        stalled_insights_1.cancel.assert_called_once()
+        stalled_insights_2.cancel.assert_called_once()
+        self.assertEqual(mock_client.delete_table.call_count, 4)
+
+    @patch('app.services.bq_utils.bigquery.Client')
+    def test_timeout_bisects_batch_and_retries_single_row_once(self, mock_client_cls):
+        """A timed-out 4-row batch splits 4 -> 2 + 2 -> (2 succeeds) and (1 fails twice + 1 succeeds)."""
+        from app.services.bq_utils import execute_gemini_enrichment
+
+        mock_client = mock_client_cls.return_value
+
+        def make_ok_jobs():
+            conf = MagicMock()
+            conf.result.return_value = []
+            merge = MagicMock()
+            merge.num_dml_affected_rows = 1
+            return [MagicMock(), MagicMock(), conf, merge]
+
+        # Batch of 4 times out on insights
+        r4 = MagicMock()
+        t4 = MagicMock()
+        t4.result.side_effect = TimeoutError("4-row timeout")
+        # Left half (2 rows) succeeds (merge 2)
+        c2 = MagicMock()
+        c2.result.return_value = []
+        m2 = MagicMock()
+        m2.num_dml_affected_rows = 2
+        left_ok = [MagicMock(), MagicMock(), c2, m2]
+        # Right half (2 rows) times out on insights -> splits into ['2'] and ['3']
+        r2 = MagicMock()
+        t2 = MagicMock()
+        t2.result.side_effect = TimeoutError("2-row timeout")
+        # Single ['2'] times out once, then succeeds on retry
+        r_s2_a = MagicMock()
+        t_s2_a = MagicMock()
+        t_s2_a.result.side_effect = TimeoutError("single transient timeout")
+        s2_retry_ok = make_ok_jobs()
+        # Single ['3'] succeeds
+        s3_ok = make_ok_jobs()
+
+        mock_client.query.side_effect = [r4, t4] + left_ok + [r2, t2, r_s2_a, t_s2_a] + s2_retry_ok + s3_ok
+
+        ok = execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=['0', '1', '2', '3'],
+            batch_size=4,
+            query_timeout=300.0,
+        )
+
+        self.assertTrue(ok)
+        t4.cancel.assert_called_once()
+        t2.cancel.assert_called_once()
+        t_s2_a.cancel.assert_called_once()
+
+    @patch('app.services.bq_utils.bigquery.Client')
+    def test_failed_batch_continues_and_respects_5_percent_gate(self, mock_client_cls):
+        """An unrecoverable single-row timeout does not abort remaining batches; 1/20 passes while 2/20 fails."""
+        from app.services.bq_utils import execute_gemini_enrichment
+
+        def run_case(fail_count):
+            mock_client = mock_client_cls.return_value
+            mock_client.reset_mock()
+            jobs = []
+            # 20 rows, batch_size=1 -> 20 single-row batches.
+            # Failed rows fail twice (initial + 1 retry), succeeding rows take 4 queries.
+            for idx in range(20):
+                if idx < fail_count:
+                    for _ in range(2):
+                        rj = MagicMock()
+                        tj = MagicMock()
+                        tj.result.side_effect = TimeoutError(f"row {idx} timeout")
+                        jobs.extend([rj, tj])
+                else:
+                    conf = MagicMock()
+                    conf.result.return_value = []
+                    merge = MagicMock()
+                    merge.num_dml_affected_rows = 1
+                    jobs.extend([MagicMock(), MagicMock(), conf, merge])
+            mock_client.query.side_effect = jobs
+            return execute_gemini_enrichment(
+                project_id='p',
+                dataset_id='d',
+                master_table_id='t',
+                fhrsids=[str(i) for i in range(20)],
+                batch_size=1,
+            )
+
+        self.assertTrue(run_case(1))
+        self.assertFalse(run_case(2))
 
     @patch('app.services.bq_utils.bigquery.Client')
     def test_merge_shortfall_exceeding_5_percent_returns_false(self, mock_client_cls):
@@ -1371,14 +1466,22 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
             rating_updates={"150858": {"ratingvalue": "4", "newratingpending": False, "latitude": 51.4184, "longitude": -0.083}},
         )
         self.assertEqual(updated, 1)
+        loaded_rows = mock_client.load_table_from_json.call_args.args[0]
+        self.assertEqual(loaded_rows, [{
+            "fhrsid": "150858",
+            "ratingvalue": "4",
+            "newratingpending": False,
+            "latitude": 51.4184,
+            "longitude": -0.083,
+        }])
+        temp_table = mock_client.create_table.call_args.args[0]
+        self.assertIsNotNone(temp_table.expires)
+        mock_client.delete_table.assert_called_once()
         sql = mock_client.query.call_args.args[0]
         self.assertIn("ratingvalue = COALESCE(S.ratingvalue, T.ratingvalue)", sql)
         self.assertIn("newratingpending = COALESCE(S.newratingpending, T.newratingpending)", sql)
         self.assertIn("latitude = COALESCE(T.latitude, S.latitude)", sql)
         self.assertIn("longitude = COALESCE(T.longitude, S.longitude)", sql)
-        self.assertIn("'150858' AS fhrsid, '4' AS ratingvalue, FALSE AS newratingpending", sql)
-        self.assertIn("CAST(51.4184 AS FLOAT64) AS latitude", sql)
-        self.assertIn("CAST(-0.083 AS FLOAT64) AS longitude", sql)
 
     @patch('app.services.bq_utils.bigquery.Client')
     def test_link_superseded_enforces_delisted_to_active_100m_and_newest_rating_wins(self, mock_client_cls):

@@ -9,6 +9,9 @@ Supports two modes:
 
 import argparse
 import json
+import os
+import re
+import shutil
 import subprocess
 import sys
 from google.api_core import exceptions as gcp_exceptions
@@ -16,11 +19,22 @@ from google.cloud import bigquery
 from google.oauth2 import credentials as oauth2_credentials
 
 DEFAULT_TABLE = "filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master"
+DEFAULT_ACCOUNT = "admin@filipegracio.altostrat.com"
+_TABLE_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
+
+
+def _validate_account(account: str) -> str:
+    acct = account.strip()
+    if not acct.endswith("@filipegracio.altostrat.com"):
+        raise ValueError(f"Refusing non-altostrat account {acct!r}; expected @filipegracio.altostrat.com")
+    return acct
 
 
 def build_query(args: argparse.Namespace) -> tuple[str, list]:
-    table = args.table
-    conditions = ["in_scope IS NOT FALSE"]
+    table = args.table.strip()
+    if not _TABLE_RE.match(table):
+        raise ValueError(f"Invalid BigQuery table identifier: {table!r}")
+    conditions = ["in_scope IS NOT FALSE", "COALESCE(fsa_status, 'active') = 'active'"]
     params = []
 
     if args.names:
@@ -99,9 +113,15 @@ def build_query(args: argparse.Namespace) -> tuple[str, list]:
     return query, params
 
 
-def _gcloud_token_client(project_id: str) -> bigquery.Client:
+def _gcloud_token_client(project_id: str, account: str = DEFAULT_ACCOUNT) -> bigquery.Client:
+    acct = _validate_account(account)
+    gcloud_bin = shutil.which("gcloud") or "gcloud"
+    env = dict(os.environ)
+    env["CLOUDSDK_CORE_ACCOUNT"] = acct
+    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     token = subprocess.check_output(
-        ["gcloud", "auth", "print-access-token", "filipegracio@google.com"],
+        [gcloud_bin, "auth", "print-access-token", acct],
+        env=env,
         text=True,
     ).strip()
     creds = oauth2_credentials.Credentials(token=token)
@@ -113,6 +133,11 @@ def main() -> int:
         description="Fetch or enrich shortlisted restaurants from BigQuery fsa_master."
     )
     parser.add_argument("--table", default=DEFAULT_TABLE, help="BigQuery table path")
+    parser.add_argument(
+        "--account",
+        default=os.environ.get("GCP_ACCOUNT", DEFAULT_ACCOUNT),
+        help="Altostrat GCP account for BigQuery access",
+    )
     parser.add_argument("--names", nargs="+", help="Specific restaurant names to look up")
     parser.add_argument("--outcode", help="Filter by UK postcode prefix (e.g. SW16, SE1)")
     parser.add_argument("--borough", help="Filter by local authority / borough name")
@@ -129,14 +154,13 @@ def main() -> int:
 
     project_id = args.table.split(".")[0]
     query, params = build_query(args)
-    job_config = bigquery.QueryJobConfig(query_parameters=params)
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=params,
+        labels={"datacloud": "jetski"},
+    )
 
-    try:
-        client = bigquery.Client(project=project_id)
-        rows = [dict(r) for r in client.query(query, job_config=job_config).result()]
-    except gcp_exceptions.Forbidden:
-        client = _gcloud_token_client(project_id)
-        rows = [dict(r) for r in client.query(query, job_config=job_config).result()]
+    client = _gcloud_token_client(project_id, args.account)
+    rows = [dict(r) for r in client.query(query, job_config=job_config).result()]
 
     print(json.dumps(rows, indent=2, default=str))
     return 0

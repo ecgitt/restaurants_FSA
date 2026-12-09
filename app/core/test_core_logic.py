@@ -81,3 +81,17 @@ def test_page_cap_applies_per_coordinate(mock_fetch, _mock_time):
     fetch_data_for_all_coordinates([(0.1, 51.5), (0.2, 52.5)], max_results=1, max_pages=2)
 
     assert mock_fetch.call_count == 4
+
+
+@patch.object(app.core.data_processing, 'time')
+@patch.object(app.core.data_processing, 'fetch_api_data')
+def test_fetch_data_for_all_coordinates_propagates_api_errors(mock_fetch, _mock_time):
+    from app.services.api_client import FSAAPIError
+
+    mock_fetch.side_effect = [
+        {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'id': 1}]}}},
+        FSAAPIError("FSA API page 2 failed"),
+    ]
+
+    with pytest.raises(FSAAPIError, match="page 2 failed"):
+        fetch_data_for_all_coordinates([(0.1, 51.5)], max_results=1, max_pages=3)

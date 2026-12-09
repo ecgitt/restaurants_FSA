@@ -82,17 +82,9 @@ def get_config_params() -> List[dict]:
     """
     
     logger.info(f"Reading config from {table_ref}")
-    try:
-        query_job = client.query(query)
-        results = query_job.result()
-        
-        config_list = []
-        for row in results:
-            config_list.append(dict(row))
-        return config_list
-    except Exception as e:
-        logger.error(f"Error reading config table: {e}")
-        return []
+    query_job = client.query(query)
+    results = query_job.result(timeout=60)
+    return [dict(row) for row in results]
 
 def run_sync_for_config(config: dict):
     """Runs synchronization for a single configuration row."""
@@ -103,23 +95,14 @@ def run_sync_for_config(config: dict):
     
     logger.info(f"Starting sync for target: {target_bq_path} with max_results: {max_results}")
     
-    try:
-        project_id, dataset_id, table_id = parse_bq_path(target_bq_path)
-    except ValueError as e:
-        logger.error(f"Invalid target BQ path: {target_bq_path}. Error: {e}")
-        return
+    project_id, dataset_id, table_id = parse_bq_path(target_bq_path)
 
     # 1. Parse/Validate Coordinates
     if lat is None or lon is None:
-        logger.error(f"Missing latitude or longitude in config: {config}")
-        return
+        raise ValueError(f"Missing latitude or longitude in config: {config}")
 
-    try:
-        # fetch_data_for_all_coordinates expects (lon, lat)
-        valid_coords = [(float(lon), float(lat))]
-    except ValueError as e:
-        logger.error(f"Invalid coordinate values: lat={lat}, lon={lon}. Error: {e}")
-        return
+    # fetch_data_for_all_coordinates expects (lon, lat)
+    valid_coords = [(float(lon), float(lat))]
 
     # 2. Fetch API Data
     logger.info("Fetching data from API...")
