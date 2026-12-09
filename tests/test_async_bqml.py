@@ -22,8 +22,9 @@ def test_train_model_async(mock_client_class):
     assert mock_client.query.call_count == 2
     assert mock_query_job.result.call_count == 1
 
+@patch('scripts.train_bqml_model._materialize_model_weight_tables')
 @patch('scripts.train_bqml_model.bigquery.Client')
-def test_train_model_sync(mock_client_class):
+def test_train_model_sync(mock_client_class, mock_materialize):
     mock_client = MagicMock()
     mock_client_class.return_value = mock_client
     mock_query_job = MagicMock()
@@ -41,3 +42,4 @@ def test_train_model_sync(mock_client_class):
     assert job_id == "test_job_id"
     assert mock_client.query.call_count == 3
     assert mock_query_job.result.call_count == 3
+    mock_materialize.assert_called_once()

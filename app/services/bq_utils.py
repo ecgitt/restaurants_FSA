@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 from google.auth.exceptions import DefaultCredentialsError
 from google.cloud import bigquery, exceptions as google_cloud_exceptions
 import pandas as pd
+from app.core.bq_client import make_bq_client
 from app.core.pillar_schema import (
     NON_JSON_COLUMNS,
     PILLAR_FIELDS,
@@ -286,7 +287,7 @@ def execute_gemini_enrichment(
     bisects timed-out batches (`N -> N//2` down to `1` row with 1 retry),
     continues across batches, and enforces the 5% fail-closed completion gate.
     """
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
     effective_batch_size = max(1, int(batch_size))
 
     if fhrsids is None:
@@ -378,7 +379,7 @@ def load_fhrsids_from_bq(project_id: str, dataset_id: str, table_id: str) -> Set
     """
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     try:
-        client = bigquery.Client(project=project_id)
+        client = make_bq_client(project_id, client_cls=bigquery.Client)
         results = client.query(f"SELECT fhrsid FROM `{table_ref}`").result()
         return {str(row.fhrsid) for row in results if row.fhrsid is not None}
     except Exception as e:
@@ -396,6 +397,8 @@ def load_filtered_data_from_bq(
     local_authority_filter: Optional[List[str]] = None,
     in_scope_filter: Optional[List[str]] = None,
     include_delisted: bool = False,
+    *,
+    client: Optional["bigquery.Client"] = None,
 ) -> List[Dict[str, Any]]:
     """Loads filtered restaurant data from BigQuery."""
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
@@ -428,8 +431,8 @@ def load_filtered_data_from_bq(
         query += f" AND SPLIT(postcode, ' ')[SAFE_OFFSET(0)] IN ({', '.join(escaped)})"
 
     try:
-        client = bigquery.Client(project=project_id)
-        results = client.query(query).result()
+        bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
+        results = bq_client.query(query).result()
         records = []
         for row in results:
             rec = dict(row)
@@ -459,53 +462,155 @@ def sanitize_column_name(column_name: str) -> str:
     name = re.sub(r'[^a-z0-9_]+', '_', name).strip('_')
     return name or "unnamed_column"
 
-def bulk_update_reviews(
-    project_id: str, dataset_id: str, target_table_id: str, df_updates: pd.DataFrame
-) -> Tuple[bool, str]:
-    """Performs a bulk update of in_scope, user_rating, and/or rating_source columns using a temp table and MERGE."""
+def _normalize_optional_bool(val: Any) -> Any:
+    """Coerce an optional bool-like input into ``True``, ``False``, or ``pd.NA``."""
+    if pd.isna(val):
+        return pd.NA
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no"):
+            return False
+    return bool(val)
+
+
+def _validate_and_prepare_review_updates(
+    df_updates: pd.DataFrame,
+) -> Tuple[Optional[pd.DataFrame], Optional[List[str]], str]:
+    """Validate and normalize DataFrame rows for `bulk_update_reviews`."""
     if df_updates.empty:
-        return False, "DataFrame is empty."
+        return None, None, "DataFrame is empty."
 
-    df_updates = df_updates.copy()
-    df_updates.columns = [col.lower() for col in df_updates.columns]
-    if 'fhrsid' not in df_updates.columns:
-        return False, "Missing required column 'fhrsid'."
+    df = df_updates.copy()
+    df.columns = [str(col).lower() for col in df.columns]
+    if "fhrsid" not in df.columns:
+        return None, None, "Missing required column 'fhrsid'."
 
-    df_updates['fhrsid'] = df_updates['fhrsid'].astype(str).str.strip()
-    df_updates = df_updates.drop_duplicates(subset=['fhrsid'], keep='last')
-    df_updates = df_updates[df_updates['fhrsid'].notna() & (df_updates['fhrsid'] != '') & (df_updates['fhrsid'] != 'nan')]
-    if df_updates.empty:
-        return False, "No valid fhrsid values provided."
+    df["fhrsid"] = df["fhrsid"].astype(str).str.strip()
+    df = df.drop_duplicates(subset=["fhrsid"], keep="last")
+    df = df[df["fhrsid"].notna() & (df["fhrsid"] != "") & (df["fhrsid"].str.lower() != "nan")]
+    if df.empty:
+        return None, None, "No valid fhrsid values provided."
 
-    possible_update_cols = ['user_rating', 'in_scope', 'rating_source']
-    updatable_cols = [c for c in possible_update_cols if c in df_updates.columns]
+    possible_cols = ["user_rating", "in_scope", "rating_source"]
+    updatable_cols = [c for c in possible_cols if c in df.columns]
     if not updatable_cols:
-        return False, f"No updatable columns provided in DataFrame. Expected at least one of {possible_update_cols}"
+        return None, None, f"No updatable columns provided in DataFrame. Expected at least one of {possible_cols}"
 
-    required_cols = ['fhrsid'] + updatable_cols
+    if "rating_source" in df.columns:
+        normalized_sources: List[Any] = []
+        for val in df["rating_source"]:
+            if pd.isna(val) or str(val).strip() == "":
+                normalized_sources.append(pd.NA)
+                continue
+            src = str(val).strip().lower()
+            if src not in {"desk", "visited"}:
+                return None, None, f"Invalid rating_source {val!r}; expected 'desk' or 'visited'."
+            normalized_sources.append(src)
+        df["rating_source"] = normalized_sources
 
-    temp_table_id = f"temp_update_reviews_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}"
+    if "in_scope" in df.columns:
+        df["in_scope"] = pd.Series(
+            [_normalize_optional_bool(val) for val in df["in_scope"]],
+            index=df.index,
+            dtype="boolean",
+        )
+
+    if "user_rating" in df.columns:
+        parsed_ratings: List[Any] = []
+        has_rated_rows = False
+        for idx, val in enumerate(df["user_rating"]):
+            if pd.isna(val):
+                parsed_ratings.append(pd.NA)
+                continue
+            if isinstance(val, bool):
+                return None, None, f"Invalid user_rating {val!r}; expected integer 1 to 6."
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                return None, None, f"Invalid user_rating {val!r}; expected integer 1 to 6."
+            if not num.is_integer() or int(num) < 1 or int(num) > 6:
+                return None, None, f"user_rating {val!r} out of allowed 1 to 6 integer range."
+            has_rated_rows = True
+            parsed_ratings.append(int(num))
+            if "rating_source" not in df.columns or pd.isna(df["rating_source"].iloc[idx]):
+                return None, None, "rating_source ('desk' or 'visited') is required whenever user_rating is set."
+        df["user_rating"] = pd.Series(parsed_ratings, index=df.index, dtype="Int64")
+
+        if has_rated_rows:
+            if "in_scope" not in df.columns:
+                df["in_scope"] = pd.Series(
+                    [True if pd.notna(r) else pd.NA for r in df["user_rating"]],
+                    index=df.index,
+                    dtype="boolean",
+                )
+                updatable_cols.append("in_scope")
+            else:
+                df["in_scope"] = pd.Series(
+                    [
+                        True if (pd.notna(r) and pd.isna(s)) else s
+                        for r, s in zip(df["user_rating"], df["in_scope"], strict=True)
+                    ],
+                    index=df.index,
+                    dtype="boolean",
+                )
+
+    ordered_cols = [c for c in ["user_rating", "in_scope", "rating_source"] if c in updatable_cols]
+    return df, ordered_cols, ""
+
+
+def bulk_update_reviews(
+    project_id: str,
+    dataset_id: str,
+    target_table_id: str,
+    df_updates: pd.DataFrame,
+    *,
+    client: Optional["bigquery.Client"] = None,
+) -> Tuple[bool, str]:
+    """Performs a validated bulk update of in_scope, user_rating, and/or rating_source columns."""
+    df_clean, updatable_cols, err_msg = _validate_and_prepare_review_updates(df_updates)
+    if df_clean is None or updatable_cols is None:
+        return False, err_msg
+
+    required_cols = ["fhrsid"] + updatable_cols
+
+    temp_table_id = f"temp_update_reviews_{uuid.uuid4().hex[:12]}"
     temp_schema = [bigquery.SchemaField("fhrsid", "STRING")]
     for col in updatable_cols:
-        if col == 'in_scope':
+        if col == "in_scope":
             temp_schema.append(bigquery.SchemaField("in_scope", "BOOLEAN"))
-        elif col == 'user_rating':
+        elif col == "user_rating":
             temp_schema.append(bigquery.SchemaField("user_rating", "INT64"))
-        elif col == 'rating_source':
+        elif col == "rating_source":
             temp_schema.append(bigquery.SchemaField(col, "STRING"))
 
-    if not write_to_bigquery(df_updates, project_id, dataset_id, temp_table_id, required_cols, temp_schema):
+    write_kwargs: Dict[str, Any] = {"client": client} if client is not None else {}
+    if not write_to_bigquery(
+        df_clean,
+        project_id,
+        dataset_id,
+        temp_table_id,
+        required_cols,
+        temp_schema,
+        **write_kwargs,
+    ):
         return False, "Failed to upload temporary table to BigQuery."
 
-    client = bigquery.Client(project=project_id)
+    bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     try:
         clauses = [f"T.{col} = S.{col}" for col in updatable_cols]
         query = SCRIPT_BULK_UPDATE_MERGE.format(
-            project_id=project_id, dataset_id=dataset_id, target_table=target_table_id,
-            source_table_temp=temp_table_id, update_set_clause=', '.join(clauses)
+            project_id=project_id,
+            dataset_id=dataset_id,
+            target_table=target_table_id,
+            source_table_temp=temp_table_id,
+            update_set_clause=", ".join(clauses),
         )
-        job = client.query(query)
-        job.result()
+        job = bq_client.query(query)
+        _wait_for_job(job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
         affected = job.num_dml_affected_rows
         return True, f"{affected} rows updated."
     except Exception as e:
@@ -513,13 +618,19 @@ def bulk_update_reviews(
         return False, f"Error executing update: {str(e)}"
     finally:
         try:
-            client.delete_table(f"{project_id}.{dataset_id}.{temp_table_id}", not_found_ok=True)
+            bq_client.delete_table(f"{project_id}.{dataset_id}.{temp_table_id}", not_found_ok=True)
         except Exception as e:
             logger.warning(f"Could not drop temp table {temp_table_id}: {e}")
 
 def write_to_bigquery(
-    df: pd.DataFrame, project_id: str, dataset_id: str, table_id: str,
-    columns_to_select: List[str], bq_schema: List[bigquery.SchemaField]
+    df: pd.DataFrame,
+    project_id: str,
+    dataset_id: str,
+    table_id: str,
+    columns_to_select: List[str],
+    bq_schema: List[bigquery.SchemaField],
+    *,
+    client: Optional["bigquery.Client"] = None,
 ) -> bool:
     """Writes a Pandas DataFrame to a BigQuery table with WRITE_TRUNCATE."""
     for col in columns_to_select:
@@ -536,9 +647,17 @@ def write_to_bigquery(
         df_sub['fhrsid'] = df_sub['fhrsid'].astype(str)
 
     try:
-        client = bigquery.Client(project=project_id)
+        bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
+        table_ref = f"{project_id}.{dataset_id}.{table_id}"
+        if table_id.startswith("temp_"):
+            try:
+                tbl = bigquery.Table(table_ref, schema=bq_schema)
+                tbl.expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+                bq_client.create_table(tbl, exists_ok=True)
+            except Exception as exp_exc:
+                logger.debug("Could not pre-set expiry on temp table %s: %s", table_ref, exp_exc)
         job_config = bigquery.LoadJobConfig(schema=bq_schema, write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE, column_name_character_map="V2")
-        client.load_table_from_dataframe(df_sub, f"{project_id}.{dataset_id}.{table_id}", job_config=job_config).result()
+        bq_client.load_table_from_dataframe(df_sub, table_ref, job_config=job_config).result()
         return True
     except Exception as e:
         logger.error(f"Error writing to BigQuery: {e}")
@@ -582,7 +701,7 @@ def append_to_bigquery(
             df_sub['fhrsid'] = df_sub['fhrsid'].astype(str)
 
     try:
-        client = bigquery.Client(project=project_id)
+        client = make_bq_client(project_id, client_cls=bigquery.Client)
         job_config = bigquery.LoadJobConfig(schema=bq_schema, write_disposition=bigquery.WriteDisposition.WRITE_APPEND, column_name_character_map="V2")
         client.load_table_from_dataframe(df_sub, f"{project_id}.{dataset_id}.{table_id}", job_config=job_config).result()
         return True
@@ -596,7 +715,7 @@ def get_distinct_local_authorities(project_id: str, dataset_id: str, table_id: s
     """Fetches distinct LocalAuthorityName values from the master table."""
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     try:
-        client = bigquery.Client(project=project_id)
+        client = make_bq_client(project_id, client_cls=bigquery.Client)
         results = client.query(f"SELECT DISTINCT localauthorityname FROM `{table_ref}` WHERE localauthorityname IS NOT NULL ORDER BY localauthorityname").result()
         return [row.localauthorityname for row in results if row.localauthorityname]
     except Exception as e:
@@ -609,7 +728,7 @@ def get_distinct_outcodes(project_id: str, dataset_id: str, table_id: str) -> Li
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     query = f"SELECT DISTINCT SPLIT(postcode, ' ')[SAFE_OFFSET(0)] as outcode FROM `{table_ref}` WHERE postcode IS NOT NULL ORDER BY outcode"
     try:
-        client = bigquery.Client(project=project_id)
+        client = make_bq_client(project_id, client_cls=bigquery.Client)
         results = client.query(query).result()
         return sorted([str(r.outcode).strip() for r in results if r.outcode and str(r.outcode).strip()])
     except Exception as e:
@@ -648,7 +767,7 @@ def ensure_model_feature_importance(
     """Return the latest model's feature importance, generating and saving it in
     BigQuery (`model_feature_importance`) at most once per trained model version.
     """
-    bq_client = client or bigquery.Client(project=project_id)
+    bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     fi_table_ref = f"{project_id}.{dataset_id}.{FEATURE_IMPORTANCE_TABLE_ID}"
     model_ref = f"{project_id}.{dataset_id}.{model_name}"
     expected_dt = _to_utc_dt(model_trained_at)
@@ -717,7 +836,7 @@ def ensure_model_linear_weights(
     generating and saving them in BigQuery (`model_linear_weights`) at most
     once per trained linear model version.
     """
-    bq_client = client or bigquery.Client(project=project_id)
+    bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     lw_table_ref = f"{project_id}.{dataset_id}.{LINEAR_WEIGHTS_TABLE_ID}"
     model_ref = f"{project_id}.{dataset_id}.{linear_model_name}"
     expected_dt = _to_utc_dt(model_trained_at)
@@ -836,6 +955,8 @@ def fetch_system_diagnostics(
     table_id: str,
     model_name: str = "restaurant_preference_model",
     linear_model_name: Optional[str] = None,
+    *,
+    client: Optional["bigquery.Client"] = None,
 ) -> Dict[str, Any]:
     """Fetch live model training metadata (for both primary Boosted Tree and
     companion Linear Regression model), table metadata, prediction drift,
@@ -865,7 +986,7 @@ def fetch_system_diagnostics(
         "linear_weights": [],
     }
     try:
-        client = bigquery.Client(project=project_id)
+        client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     except Exception as e:
         diag["error"] = str(e)
         return diag
@@ -1017,7 +1138,7 @@ def touch_seen_fhrsids(
         return 0
     today_str = today or datetime.date.today().strftime("%Y-%m-%d")
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
 
     if rating_updates:
         payload: List[Dict[str, Any]] = []
@@ -1151,7 +1272,7 @@ def candidates_for_liveness_check(
       AND longitude BETWEEN @min_lon AND @max_lon
     ORDER BY fhrsid
     """
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
     job_config = bigquery.QueryJobConfig(
         query_parameters=[
             bigquery.ScalarQueryParameter("today", "DATE", today_str),
@@ -1187,7 +1308,7 @@ def mark_fhrsids_delisted(
         fsa_status = 'delisted',
         delisted_at = COALESCE(T.delisted_at, @today)
     """
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
     job_config = bigquery.QueryJobConfig(
         query_parameters=[
             bigquery.ArrayQueryParameter("ids", "STRING", clean_ids),
@@ -1214,7 +1335,7 @@ def link_superseded(
     )
 
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
     link_job = client.query(build_link_superseded_sql(table_ref, new_ids=new_ids))
     _wait_for_job(link_job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
     linked = getattr(link_job, "num_dml_affected_rows", 0) or 0

@@ -213,7 +213,7 @@ class TestBothSurfacesUseIt(unittest.TestCase):
         return (REPO_ROOT / relative).read_text()
 
     def test_the_ui_estimate_calls_the_shared_counter(self):
-        source = self._source('app/ui/st_app.py')
+        source = self._source('scripts/restaurant_cli.py')
         self.assertIn('count_needing_gemini_profile', source)
         self.assertIn('count_needing_maps_lookup', source)
         self.assertNotIn('gem_missing += 1', source)

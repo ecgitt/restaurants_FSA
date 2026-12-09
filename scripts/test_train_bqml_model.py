@@ -233,12 +233,32 @@ class TestADryRunSpendsNothing:
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert any('CREATE OR REPLACE MODEL' in q for q in submitted)
 
+    @patch('app.services.bq_utils.ensure_model_linear_weights')
+    @patch('app.services.bq_utils.ensure_model_feature_importance')
+    @patch('app.services.ml_prediction.rescore_all_in_scope_predictions', return_value=10)
+    @patch('scripts.train_bqml_model.bigquery.Client')
+    def test_sync_training_materializes_feature_importance_and_linear_weights(
+        self, mock_bq, _mock_rescore, mock_fi, mock_lw
+    ):
+        client = MagicMock()
+        train_job = MagicMock(job_id='sync-ok')
+        client.query.return_value = train_job
+        mock_bq.return_value = client
+
+        job_id = train_model('p', 'd', 't', 'restaurant_preference_model', skip_preflight=True)
+
+        assert job_id == 'sync-ok'
+        mock_fi.assert_called_once()
+        mock_lw.assert_called_once()
+        assert mock_lw.call_args.kwargs['linear_model_name'] == 'restaurant_preference_model_linear'
+
+    @patch('scripts.train_bqml_model._materialize_model_weight_tables')
     @patch('scripts.enrich_postcode_demographics.enrich_postcodes')
     @patch('app.services.bq_utils.execute_gemini_enrichment')
     @patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
     @patch('scripts.train_bqml_model.bigquery.Client')
     def test_skip_preflight_bypasses_all_enrichment_and_trains_directly(
-        self, mock_bq, mock_maps, mock_gemini, mock_postcodes
+        self, mock_bq, mock_maps, mock_gemini, mock_postcodes, mock_materialize
     ):
         """When `skip_preflight=True`, even a real training run (`dry_run=False`)
         must not query or regenerate Maps, Gemini, or Postcode profiles."""
@@ -256,6 +276,7 @@ class TestADryRunSpendsNothing:
         mock_maps.assert_not_called()
         mock_gemini.assert_not_called()
         mock_postcodes.assert_not_called()
+        mock_materialize.assert_called_once()
         assert client.query.call_count == 2
         assert 'CREATE OR REPLACE MODEL' in client.query.call_args_list[0].args[0]
         assert 'MERGE `p.d.t` T' in client.query.call_args_list[1].args[0]
@@ -444,6 +465,25 @@ class TestStrictPreFlightGateAndOrdering:
         assert job_id == 'trained-ok'
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert any('CREATE OR REPLACE MODEL' in q for q in submitted)
+
+    @patch('app.services.bq_utils.ensure_model_linear_weights')
+    @patch('app.services.bq_utils.ensure_model_feature_importance')
+    @patch('app.services.ml_prediction.rescore_all_in_scope_predictions', return_value=10)
+    @patch('scripts.train_bqml_model.bigquery.Client')
+    def test_sync_training_materializes_feature_importance_and_linear_weights(
+        self, mock_bq, _mock_rescore, mock_fi, mock_lw
+    ):
+        client = MagicMock()
+        train_job = MagicMock(job_id='sync-ok')
+        client.query.return_value = train_job
+        mock_bq.return_value = client
+
+        job_id = train_model('p', 'd', 't', 'restaurant_preference_model', skip_preflight=True)
+
+        assert job_id == 'sync-ok'
+        mock_fi.assert_called_once()
+        mock_lw.assert_called_once()
+        assert mock_lw.call_args.kwargs['linear_model_name'] == 'restaurant_preference_model_linear'
 
 
 class TestStage2TrainingAndModelFamilies:

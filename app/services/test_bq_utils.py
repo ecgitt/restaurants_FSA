@@ -771,14 +771,15 @@ class TestBulkUpdateReviews(unittest.TestCase):
         mock_write.return_value = True
 
         selected_fhrsids = ['1', '2', '3']
-        user_rating = 8
+        user_rating = 5
         project_id = 'test-project'
         dataset_id = 'test-dataset'
         table_id = 'test-table'
 
         df_update = pd.DataFrame({
             'fhrsid': selected_fhrsids,
-            'user_rating': [user_rating] * len(selected_fhrsids)
+            'user_rating': [user_rating] * len(selected_fhrsids),
+            'rating_source': ['visited'] * len(selected_fhrsids),
         })
 
         success, message = bulk_update_reviews(project_id, dataset_id, table_id, df_update)
@@ -789,6 +790,47 @@ class TestBulkUpdateReviews(unittest.TestCase):
         df_passed = kwargs.get('df') if 'df' in kwargs else args[0]
 
         self.assertIn('user_rating', df_passed.columns)
+        self.assertIn('in_scope', df_passed.columns)
+        self.assertEqual(list(df_passed['in_scope']), [True, True, True])
+        temp_table_arg = args[3]
+        self.assertTrue(temp_table_arg.startswith('temp_update_reviews_'))
+        self.assertEqual(len(temp_table_arg), len('temp_update_reviews_') + 12)
+
+    @patch('app.services.bq_utils.write_to_bigquery')
+    def test_bulk_update_reviews_rejects_invalid_ratings_and_missing_source(self, mock_write):
+        from app.services.bq_utils import bulk_update_reviews
+
+        for bad_df in [
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [0], 'rating_source': ['desk']}),
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [7], 'rating_source': ['desk']}),
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [8], 'rating_source': ['visited']}),
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [4.5], 'rating_source': ['desk']}),
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [True], 'rating_source': ['desk']}),
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [4]}),  # missing rating_source
+            pd.DataFrame({'fhrsid': ['1'], 'user_rating': [4], 'rating_source': ['google']}),
+            pd.DataFrame({'fhrsid': ['1'], 'rating_source': ['unknown']}),
+        ]:
+            success, msg = bulk_update_reviews('p', 'd', 't', bad_df)
+            self.assertFalse(success, msg)
+        mock_write.assert_not_called()
+
+    @patch('app.services.bq_utils.bigquery.Client')
+    @patch('app.services.bq_utils.write_to_bigquery', return_value=True)
+    def test_bulk_update_reviews_preserves_explicit_in_scope_false_when_rating(self, mock_write, mock_client_cls):
+        from app.services.bq_utils import bulk_update_reviews
+
+        mock_client = mock_client_cls.return_value
+        mock_client.query.return_value.num_dml_affected_rows = 1
+        df_update = pd.DataFrame({
+            'fhrsid': ['1'],
+            'user_rating': [2],
+            'rating_source': ['desk'],
+            'in_scope': [False],
+        })
+        success, _ = bulk_update_reviews('p', 'd', 't', df_update)
+        self.assertTrue(success)
+        df_passed = mock_write.call_args.args[0]
+        self.assertEqual(list(df_passed['in_scope']), [False])
 
 
 # --- The V1 `gemini_insights` column is retired ---

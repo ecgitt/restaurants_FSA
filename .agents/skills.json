@@ -3,7 +3,8 @@
     {
       "path": "/usr/local/google/home/filipegracio/Personal/restaurants_FSA/skills",
       "include_only": [
-        "restaurant-pareto-shortlist"
+        "restaurant-pareto-shortlist",
+        "restaurant-ops"
       ]
     }
   ]

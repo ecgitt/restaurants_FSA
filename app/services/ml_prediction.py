@@ -1,6 +1,7 @@
 import logging
 from google.cloud import bigquery
 from typing import Any, Callable, List, Optional, Tuple
+from app.core.bq_client import make_bq_client
 from scripts.enrich_maps_data import enrich_restaurants_by_fhrsid
 from app.core.model_features import (
     feature_select_list,
@@ -250,8 +251,9 @@ def generate_predictions(
     gemini_max_age_days: Optional[int] = GEMINI_PROFILE_MAX_AGE_DAYS,
     gemini_cutoff_date: Optional[Any] = None,
     progress_callback: Optional[Callable[[str], None]] = None,
+    client: Optional[bigquery.Client] = None,
 ) -> Tuple[bool, str]:
-    client = bigquery.Client(project=project_id)
+    bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     model_ref = f"{project_id}.{dataset_id}.{model_name}"
 
@@ -262,7 +264,7 @@ def generate_predictions(
     find_query = build_find_query(project_id, dataset_id, table_id,
                                   target_fhrsids=target_fhrsids, limit=limit)
     try:
-        results = _wait_for_prediction_job(client.query(find_query))
+        results = _wait_for_prediction_job(bq_client.query(find_query))
         rows = list(results)
         split = split_enrichment_targets(
             rows,
@@ -413,7 +415,7 @@ def generate_predictions(
     )
 
     try:
-        job = client.query(predict_query)
+        job = bq_client.query(predict_query)
         _wait_for_prediction_job(job)
         updated_rows = job.num_dml_affected_rows
         if progress_callback:
@@ -437,7 +439,7 @@ def rescore_all_in_scope_predictions(
 
     Returns the number of rows updated (`job.num_dml_affected_rows` or `0`).
     """
-    bq_client = client or bigquery.Client(project=project_id)
+    bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     base_model_name = (
         model_name[: -len(LINEAR_MODEL_SUFFIX)]

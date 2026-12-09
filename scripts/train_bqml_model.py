@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional
 from google.cloud import bigquery
 from google.cloud.exceptions import GoogleCloudError
 
+from app.core.bq_client import make_bq_client
 from app.core.model_features import (
     counterweight_linear_replication_sql,
     counterweight_linear_where_clause,
@@ -362,6 +363,59 @@ def run_jit_preflight(
             )
 
 
+def _materialize_model_weight_tables(
+    client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    model_name: str,
+    train_companion_linear: bool,
+) -> None:
+    """Refresh `model_feature_importance` and `model_linear_weights` after sync training."""
+    from app.services.bq_utils import (
+        ensure_model_feature_importance,
+        ensure_model_linear_weights,
+    )
+
+    trained_at: Any = None
+    vertex_version: Optional[str] = None
+    try:
+        model_meta = client.get_model(f"{project_id}.{dataset_id}.{model_name}")
+        trained_at = getattr(model_meta, "modified", None) or getattr(model_meta, "created", None)
+        labels = getattr(model_meta, "labels", None) or {}
+        if isinstance(labels, dict):
+            vertex_version = labels.get("vertex_model_version") or getattr(model_meta, "version_id", None)
+    except Exception as exc:
+        logger.debug("Could not inspect trained model metadata for %s: %s", model_name, exc)
+
+    if trained_at is None:
+        trained_at = datetime.datetime.now(datetime.timezone.utc)
+
+    try:
+        ensure_model_feature_importance(
+            project_id,
+            dataset_id,
+            model_name=model_name,
+            model_trained_at=trained_at,
+            vertex_version=vertex_version,
+            client=client,
+        )
+    except Exception as exc:
+        logger.warning("Feature importance materialization skipped: %s", exc)
+
+    if train_companion_linear:
+        linear_name = companion_linear_model_name(model_name)
+        try:
+            ensure_model_linear_weights(
+                project_id,
+                dataset_id,
+                linear_model_name=linear_name,
+                model_trained_at=trained_at,
+                client=client,
+            )
+        except Exception as exc:
+            logger.warning("Linear weights materialization skipped: %s", exc)
+
+
 def train_model(
     project_id: str,
     dataset_id: str,
@@ -390,7 +444,7 @@ def train_model(
     only answer it has: a dry run's result *is* the byte estimate, and a caller
     that asked for one cannot be handed a job id that does not exist.
     """
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
 
     full_model_name = f"{project_id}.{dataset_id}.{model_name}"
     source_table = f"{project_id}.{dataset_id}.{table_id}"
@@ -477,6 +531,13 @@ def train_model(
                 client=client,
                 progress_callback=progress_callback,
             )
+            _materialize_model_weight_tables(
+                client,
+                project_id,
+                dataset_id,
+                model_name,
+                train_companion_linear=should_train_companion,
+            )
             return query_job.job_id
         except GoogleCloudError as e:
             logger.error(f"BigQuery execution failed: {e}")
@@ -485,11 +546,17 @@ def train_model(
             logger.error(f"An unexpected error occurred: {e}")
             raise
 
-def training_job_status(project_id: str, dataset_id: str, job_id: str) -> dict:
+def training_job_status(
+    project_id: str,
+    dataset_id: str,
+    job_id: str,
+    *,
+    client: Optional[bigquery.Client] = None,
+) -> dict:
     """Look up a training job started earlier by `train_model(run_async=True)`."""
-    client = bigquery.Client(project=project_id)
-    location = client.get_dataset(f"{project_id}.{dataset_id}").location
-    job = client.get_job(job_id, location=location)
+    bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
+    location = bq_client.get_dataset(f"{project_id}.{dataset_id}").location
+    job = bq_client.get_job(job_id, location=location)
     failure = job.error_result or {}
     return {"state": job.state, "error": failure.get("message") or None}
 
