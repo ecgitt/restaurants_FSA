@@ -20,7 +20,7 @@ from scripts.evaluate_model import (
     build_match_score_model_sql,
     split_predicate,
 )
-from scripts.train_bqml_model import build_training_select
+from app.services.bqml_training import build_training_select
 
 PROJECT, DATASET, TABLE = 'p', 'd', 't'
 SOURCE = f'{PROJECT}.{DATASET}.{TABLE}'

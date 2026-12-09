@@ -9,31 +9,26 @@ Supports two modes:
 
 import argparse
 import json
-import os
-import re
-import shutil
-import subprocess
+from pathlib import Path
 import sys
-from google.api_core import exceptions as gcp_exceptions
 from google.cloud import bigquery
-from google.oauth2 import credentials as oauth2_credentials
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from app.core.bq_client import (
+    DEFAULT_ACCOUNT,
+    make_bq_client,
+    resolve_gcp_account,
+    validate_bq_table_path,
+)
 
 DEFAULT_TABLE = "filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master"
-DEFAULT_ACCOUNT = "admin@filipegracio.altostrat.com"
-_TABLE_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
-
-
-def _validate_account(account: str) -> str:
-    acct = account.strip()
-    if not acct.endswith("@filipegracio.altostrat.com"):
-        raise ValueError(f"Refusing non-altostrat account {acct!r}; expected @filipegracio.altostrat.com")
-    return acct
 
 
 def build_query(args: argparse.Namespace) -> tuple[str, list]:
-    table = args.table.strip()
-    if not _TABLE_RE.match(table):
-        raise ValueError(f"Invalid BigQuery table identifier: {table!r}")
+    table = validate_bq_table_path(args.table)
     conditions = ["in_scope IS NOT FALSE", "COALESCE(fsa_status, 'active') = 'active'"]
     params = []
 
@@ -113,21 +108,6 @@ def build_query(args: argparse.Namespace) -> tuple[str, list]:
     return query, params
 
 
-def _gcloud_token_client(project_id: str, account: str = DEFAULT_ACCOUNT) -> bigquery.Client:
-    acct = _validate_account(account)
-    gcloud_bin = shutil.which("gcloud") or "gcloud"
-    env = dict(os.environ)
-    env["CLOUDSDK_CORE_ACCOUNT"] = acct
-    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
-    token = subprocess.check_output(
-        [gcloud_bin, "auth", "print-access-token", acct],
-        env=env,
-        text=True,
-    ).strip()
-    creds = oauth2_credentials.Credentials(token=token)
-    return bigquery.Client(project=project_id, credentials=creds)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Fetch or enrich shortlisted restaurants from BigQuery fsa_master."
@@ -135,7 +115,7 @@ def main() -> int:
     parser.add_argument("--table", default=DEFAULT_TABLE, help="BigQuery table path")
     parser.add_argument(
         "--account",
-        default=os.environ.get("GCP_ACCOUNT", DEFAULT_ACCOUNT),
+        default=DEFAULT_ACCOUNT,
         help="Altostrat GCP account for BigQuery access",
     )
     parser.add_argument("--names", nargs="+", help="Specific restaurant names to look up")
@@ -152,14 +132,15 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=5, help="Max number of candidates to return")
     args = parser.parse_args()
 
-    project_id = args.table.split(".")[0]
+    account = resolve_gcp_account(args.account)
+    project_id = validate_bq_table_path(args.table).split(".", 1)[0]
     query, params = build_query(args)
     job_config = bigquery.QueryJobConfig(
         query_parameters=params,
         labels={"datacloud": "jetski"},
     )
 
-    client = _gcloud_token_client(project_id, args.account)
+    client = make_bq_client(project_id, account=account, client_cls=bigquery.Client)
     rows = [dict(r) for r in client.query(query, job_config=job_config).result()]
 
     print(json.dumps(rows, indent=2, default=str))

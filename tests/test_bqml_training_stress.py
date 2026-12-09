@@ -1,6 +1,6 @@
 import pytest
 import google.auth
-from scripts.train_bqml_model import train_model
+from app.services.bqml_training import train_model
 
 # Calls `google.auth.default()` and dry-runs against the live project.
 pytestmark = pytest.mark.integration

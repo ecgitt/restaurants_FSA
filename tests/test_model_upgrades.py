@@ -1,7 +1,7 @@
 import inspect
 from unittest.mock import MagicMock, patch
 
-from app.services.bq_utils import execute_gemini_enrichment
+from app.services.gemini_enrichment import execute_gemini_enrichment
 
 
 def test_bq_utils_default_model_endpoint():
@@ -10,7 +10,7 @@ def test_bq_utils_default_model_endpoint():
     assert sig.parameters["model_endpoint"].default == "gemini-3.8-flash"
 
 
-@patch("app.services.bq_utils.bigquery.Client")
+@patch("app.services.gemini_enrichment.bigquery.Client")
 def test_bq_utils_query_generates_gemini_3_8_flash_endpoint(mock_client_cls):
     """Verify that execute_gemini_enrichment injects gemini-3.8-flash into the BQ query."""
     mock_client = mock_client_cls.return_value

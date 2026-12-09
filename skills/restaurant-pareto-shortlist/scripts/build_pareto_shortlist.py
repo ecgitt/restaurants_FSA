@@ -27,16 +27,20 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from google.cloud import bigquery
-from google.oauth2 import credentials as oauth2_credentials
 import pandas as pd
 import requests
 
-from app.core.data_processing import calculate_restaurant_priority
+from app.core.bq_client import (
+    DEFAULT_ACCOUNT as _BQ_DEFAULT_ACCOUNT,
+    make_bq_client as _core_make_bq_client,
+    resolve_gcp_account,
+    validate_bq_table_path,
+)
+from app.core.priority_scoring import calculate_restaurant_priority
 
 DEFAULT_PROJECT = "filipegracio-ai-learning"
 DEFAULT_TABLE = "filipegracio-ai-learning.filipegracio_fsa_restaurants.fsa_master"
-DEFAULT_ACCOUNT = os.environ.get("GCP_ACCOUNT", "admin@filipegracio.altostrat.com")
-_TABLE_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
+DEFAULT_ACCOUNT = os.environ.get("GCP_ACCOUNT", _BQ_DEFAULT_ACCOUNT)
 DEFAULT_ANCHOR_LAT = 51.4309  # SW16 2BG
 DEFAULT_ANCHOR_LON = -0.1257
 BQ_LABELS = {"datacloud": "jetski"}
@@ -177,6 +181,32 @@ def format_24h_hours(hours_text: str, fit: str) -> str:
     return ", ".join(formatted)
 
 
+def _extract_day_text(weekday_descs: List[str], day_idx: int) -> str:
+    day_name = DAY_CANONICAL[day_idx][0].lower()
+    for line in weekday_descs or []:
+        if line.lower().startswith(day_name):
+            return line.split(":", 1)[1].strip() if ":" in line else line
+    return ""
+
+
+def _extract_day_intervals(periods: List[dict], day_idx: int) -> List[Tuple[int, int]]:
+    intervals: List[Tuple[int, int]] = []
+    for p in periods or []:
+        op = p.get("open") or {}
+        cl = p.get("close") or {}
+        if op.get("day") != day_idx:
+            continue
+        s_min = int(op.get("hour", 0)) * 60 + int(op.get("minute", 0))
+        if not cl:
+            e_min = 24 * 60
+        elif cl.get("day") != day_idx:
+            e_min = 24 * 60 + int(cl.get("hour", 0)) * 60 + int(cl.get("minute", 0))
+        else:
+            e_min = int(cl.get("hour", 0)) * 60 + int(cl.get("minute", 0))
+        intervals.append((s_min, e_min))
+    return intervals
+
+
 def parse_day_fit(
     periods: List[dict],
     weekday_descs: List[str],
@@ -185,22 +215,8 @@ def parse_day_fit(
     end_min: int,
     late_grace_min: int = 30,
 ) -> Tuple[str, str]:
-    """Check whether a venue fits `[start_min, end_min]` on `day_idx` (0=Sun..6=Sat).
-
-    Returns `(fit, raw_day_text)` where `fit` is one of:
-    - `'open_window'`: open continuously from `<= start_min` through `>= end_min - 20`.
-    - `'opens_late'`: opens within `late_grace_min` after `start_min` (e.g. 17:00 for a 16:30 slot)
-      and stays open through `>= end_min - 5`.
-    - `'closed_or_outside'`: closed on target day or open only outside the window.
-    - `'unknown'`: no opening hours published.
-    """
-    day_name = DAY_CANONICAL[day_idx][0].lower()
-    day_text = ""
-    for line in weekday_descs or []:
-        if line.lower().startswith(day_name):
-            day_text = line.split(":", 1)[1].strip() if ":" in line else line
-            break
-
+    """Check whether a venue fits ``[start_min, end_min]`` on ``day_idx`` (0=Sun..6=Sat)."""
+    day_text = _extract_day_text(weekday_descs, day_idx)
     if not periods and not day_text:
         return "unknown", "Hours not listed"
     if "closed" in day_text.lower():
@@ -208,30 +224,15 @@ def parse_day_fit(
     if "open 24 hours" in day_text.lower():
         return "open_window", "Open 24 hours"
 
-    intervals: List[Tuple[int, int]] = []
-    for p in periods or []:
-        op = p.get("open") or {}
-        cl = p.get("close") or {}
-        if op.get("day") == day_idx:
-            s_min = int(op.get("hour", 0)) * 60 + int(op.get("minute", 0))
-            if not cl:
-                e_min = 24 * 60
-            elif cl.get("day") != day_idx:
-                e_min = 24 * 60 + int(cl.get("hour", 0)) * 60 + int(cl.get("minute", 0))
-            else:
-                e_min = int(cl.get("hour", 0)) * 60 + int(cl.get("minute", 0))
-            intervals.append((s_min, e_min))
-
+    intervals = _extract_day_intervals(periods, day_idx)
     if not intervals:
         return "closed_or_outside", day_text or "Closed"
 
     min_stay_end = max(start_min + 60, end_min - 20)
-    for s, e in intervals:
-        if s <= start_min and e >= min_stay_end:
-            return "open_window", day_text
-    for s, e in intervals:
-        if s <= start_min + late_grace_min and e >= max(s + 90, end_min - 5):
-            return "opens_late", day_text
+    if any(s <= start_min and e >= min_stay_end for s, e in intervals):
+        return "open_window", day_text
+    if any(s <= start_min + late_grace_min and e >= max(s + 90, end_min - 5) for s, e in intervals):
+        return "opens_late", day_text
     return "closed_or_outside", day_text or "Outside window"
 
 
@@ -267,15 +268,8 @@ def assign_pareto_layers(
     return layers
 
 
-def _validate_account(account: str) -> str:
-    acct = account.strip()
-    if not acct.endswith("@filipegracio.altostrat.com"):
-        raise ValueError(f"Refusing non-altostrat account {acct!r}; expected @filipegracio.altostrat.com")
-    return acct
-
-
 def _gcloud_env(account: str) -> dict:
-    acct = _validate_account(account)
+    acct = resolve_gcp_account(account)
     env = dict(os.environ)
     env["CLOUDSDK_CORE_ACCOUNT"] = acct
     env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
@@ -286,21 +280,11 @@ def _gcloud_env(account: str) -> dict:
 
 
 def make_bq_client(project_id: str, account: str) -> bigquery.Client:
-    acct = _validate_account(account)
-    gcloud_bin = shutil.which("gcloud") or "gcloud"
-    token = subprocess.check_output(
-        [gcloud_bin, "auth", "print-access-token", acct],
-        env=_gcloud_env(acct),
-        text=True,
-    ).strip()
-    return bigquery.Client(
-        project=project_id,
-        credentials=oauth2_credentials.Credentials(token=token),
-    )
+    return _core_make_bq_client(project_id, account=resolve_gcp_account(account))
 
 
 def get_maps_key(project_id: str, account: str) -> str:
-    acct = _validate_account(account)
+    acct = resolve_gcp_account(account)
     gcloud_bin = shutil.which("gcloud") or "gcloud"
     return subprocess.check_output(
         [
@@ -416,16 +400,8 @@ def validate_html_js(html: str) -> None:
         pass  # node not installed; skip runtime syntax check
 
 
-def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
-    day_key = args.day.strip().lower()
-    if day_key not in DAY_TO_PLACES_IDX:
-        raise ValueError(f"Unsupported --day {args.day!r}; use monday..sunday")
-    day_idx = DAY_TO_PLACES_IDX[day_key]
-    start_min = parse_hhmm(args.start)
-    end_min = parse_hhmm(args.end)
-
-    if not _TABLE_RE.match(args.table.strip()):
-        raise ValueError(f"Invalid BigQuery table identifier: {args.table!r}")
+def _load_active_candidates(args: argparse.Namespace) -> List[Dict[str, Any]]:
+    table = validate_bq_table_path(args.table)
     client = make_bq_client(args.project, args.account)
     query = f"""
     SELECT
@@ -441,21 +417,16 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
       latitude, longitude,
       ROUND(ST_DISTANCE(ST_GEOGPOINT(longitude, latitude),
             ST_GEOGPOINT({args.anchor_lon}, {args.anchor_lat})) / 1000.0, 1) AS dist_km
-    FROM `{args.table}`
+    FROM `{table}`
     """
     df_all = client.query(query, job_config=bigquery.QueryJobConfig(labels=BQ_LABELS)).to_dataframe()
-
     vis_df = df_all[df_all["rating_source"].fillna("").str.strip().str.lower() == "visited"]
     vis_urls = set(vis_df["maps_url"].dropna().astype(str))
     vis_names = set(vis_df["businessname"].dropna().str.strip().str.lower())
 
-    # Exact Streamlit app parity: compute Visit VoI on active rows (`include_delisted=False`)
     df_act = df_all[df_all["fsa_status"].fillna("active") == "active"].copy()
-    df_act = calculate_restaurant_priority(
-        df_act, anchor_lat=args.anchor_lat, anchor_lon=args.anchor_lon
-    )
+    df_act = calculate_restaurant_priority(df_act, anchor_lat=args.anchor_lat, anchor_lon=args.anchor_lon)
     df_act["dist_km"] = df_act["dist_km"].fillna(df_act["distance_km"].round(1))
-
     cand = df_act[
         (df_act["in_scope"] == True)
         & (df_act["user_rating"].isna())
@@ -464,30 +435,24 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
         & (df_act["business_status"].isna() | (df_act["business_status"] == "OPERATIONAL"))
         & (df_act["predicted_user_rating"].notna())
         & (df_act["predicted_user_rating"] > args.min_pred)
-    ].copy()
+    ].copy().sort_values(["visit_voi_score", "predicted_user_rating", "match_score"], ascending=False)
 
-    cand = cand.sort_values(["visit_voi_score", "predicted_user_rating", "match_score"], ascending=False)
-
-    # Deduplicate by Maps URL or normalized (name, area), exclude visited and extreme coord glitches (>25 km)
     records: List[Dict[str, Any]] = []
     seen_keys = set()
+    dist_cap = max(20.0, args.max_dist + 6.0)
     for _, r in cand.iterrows():
         mu = safe_str(r.get("maps_url"))
         raw_name = safe_str(r.get("businessname"))
-        if (mu and mu in vis_urls) or raw_name.lower() in vis_names:
-            continue
         dist = safe_float(r.get("dist_km"), 99.0)
-        if dist is not None and dist > max(20.0, args.max_dist + 6.0):
+        if (mu and mu in vis_urls) or raw_name.lower() in vis_names or (dist is not None and dist > dist_cap):
             continue
         disp = clean_display_name(raw_name)
         area = resolve_area(safe_str(r.get("postcode")), safe_str(r.get("localauthorityname")))
-        dedup_k = mu if mu else f"{norm_key(disp)}|{norm_key(area)}"
+        dedup_k = mu or f"{norm_key(disp)}|{norm_key(area)}"
         name_area_k = f"{norm_key(disp)}|{norm_key(area)}"
         if dedup_k in seen_keys or name_area_k in seen_keys:
             continue
-        seen_keys.add(dedup_k)
-        seen_keys.add(name_area_k)
-
+        seen_keys.update((dedup_k, name_area_k))
         records.append({
             "fhrsid": safe_str(r.get("fhrsid")),
             "businessname": raw_name,
@@ -512,46 +477,56 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
             "day_fit": "unknown",
             "day_hours_raw": "Unverified",
         })
+    return records
 
-    # Optional cache preload
+
+def _load_places_cache(cache_path: Optional[str]) -> Dict[str, Dict[str, Any]]:
     places_cache: Dict[str, Dict[str, Any]] = {}
-    if args.places_cache and Path(args.places_cache).exists():
-        raw_cache = json.loads(Path(args.places_cache).read_text(encoding="utf-8"))
-        items = raw_cache if isinstance(raw_cache, list) else (raw_cache.get("all_checked") or raw_cache.get("records") or [])
-        for it in items:
-            fid = safe_str(it.get("fhrsid"))
-            if fid and (it.get("day_fit") or it.get("sunday_fit")):
-                fit_raw = it.get("day_fit") or it.get("sunday_fit")
-                if fit_raw == "open_1630":
-                    fit_raw = "open_window"
-                elif fit_raw == "opens_1700":
-                    fit_raw = "opens_late"
-                elif fit_raw == "closed_or_lunch_only":
-                    fit_raw = "closed_or_outside"
-                places_cache[fid] = {
-                    "places_name": it.get("places_name"),
-                    "live_status": it.get("live_status"),
-                    "live_maps_url": it.get("live_maps_url") or it.get("maps_url"),
-                    "live_website_url": it.get("live_website_url") or it.get("website_url"),
-                    "live_rating": safe_float(it.get("live_rating") or it.get("maps_rating")),
-                    "live_reviews": safe_int(it.get("live_reviews") or it.get("maps_reviews"), 0),
-                    "day_fit": fit_raw,
-                    "day_hours_raw": it.get("day_hours_raw") or it.get("sunday_hours") or "Unverified",
-                }
+    if not cache_path or not Path(cache_path).exists():
+        return places_cache
+    raw_cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+    items = raw_cache if isinstance(raw_cache, list) else (raw_cache.get("all_checked") or raw_cache.get("records") or [])
+    fit_aliases = {
+        "open_1630": "open_window",
+        "opens_1700": "opens_late",
+        "closed_or_lunch_only": "closed_or_outside",
+    }
+    for it in items:
+        fid = safe_str(it.get("fhrsid"))
+        fit_raw = it.get("day_fit") or it.get("sunday_fit")
+        if fid and fit_raw:
+            places_cache[fid] = {
+                "places_name": it.get("places_name"),
+                "live_status": it.get("live_status"),
+                "live_maps_url": it.get("live_maps_url") or it.get("maps_url"),
+                "live_website_url": it.get("live_website_url") or it.get("website_url"),
+                "live_rating": safe_float(it.get("live_rating") or it.get("maps_rating")),
+                "live_reviews": safe_int(it.get("live_reviews") or it.get("maps_reviews"), 0),
+                "day_fit": fit_aliases.get(fit_raw, fit_raw),
+                "day_hours_raw": it.get("day_hours_raw") or it.get("sunday_hours") or "Unverified",
+            }
+    return places_cache
 
-    # Select candidate pool for live Google Places verification: top VoI + top Pred + Pareto Layers 1-4
+
+def _apply_places_verification(
+    records: List[Dict[str, Any]],
+    args: argparse.Namespace,
+    day_idx: int,
+    start_min: int,
+    end_min: int,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    places_cache = _load_places_cache(args.places_cache)
     pre_layers = assign_pareto_layers(records, max_layers=4)
-    by_voi_ids = {r["fhrsid"] for r in records[: args.places_pool]}
-    by_pred_ids = {r["fhrsid"] for r in sorted(records, key=lambda x: (-x["pred"], -x["voi"]))[:60]}
-    frontier_ids = {r["fhrsid"] for r, lay in zip(records, pre_layers) if lay > 0}
-    check_ids = by_voi_ids | by_pred_ids | frontier_ids
-
+    check_ids = (
+        {r["fhrsid"] for r in records[: args.places_pool]}
+        | {r["fhrsid"] for r in sorted(records, key=lambda x: (-x["pred"], -x["voi"]))[:60]}
+        | {r["fhrsid"] for r, lay in zip(records, pre_layers) if lay > 0}
+    )
     to_fetch = []
     for r in records:
-        fid = r["fhrsid"]
-        if fid in places_cache:
-            _merge_places_meta(r, places_cache[fid])
-        elif not args.skip_places and fid in check_ids:
+        if r["fhrsid"] in places_cache:
+            _merge_places_meta(r, places_cache[r["fhrsid"]])
+        elif not args.skip_places and r["fhrsid"] in check_ids:
             to_fetch.append(r)
 
     if to_fetch:
@@ -564,32 +539,25 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
         for r in to_fetch:
             _merge_places_meta(r, places_cache.get(r["fhrsid"], {}))
 
-    # Drop confirmed closed venues
-    closed_dropped = [
-        r["display_name"] for r in records
-        if r.get("live_status") in ("CLOSED_PERMANENTLY", "CLOSED_TEMPORARILY")
-    ]
-    records = [
-        r for r in records
-        if r.get("live_status") not in ("CLOSED_PERMANENTLY", "CLOSED_TEMPORARILY")
-    ]
+    closed_statuses = ("CLOSED_PERMANENTLY", "CLOSED_TEMPORARILY")
+    closed_dropped = [r["display_name"] for r in records if r.get("live_status") in closed_statuses]
+    active = [r for r in records if r.get("live_status") not in closed_statuses]
+    return active, closed_dropped
 
-    # Compute final Pareto layers on all active records and on target-day open records
+
+def _partition_pareto_arrays(records: List[Dict[str, Any]]) -> Tuple[List[List[Any]], List[List[Any]], int]:
     all_layers = assign_pareto_layers(records, max_layers=3)
     for r, lay in zip(records, all_layers):
         r["pareto_all_layer"] = lay
         r["day_open"] = r["day_fit"] in ("open_window", "opens_late")
         r["day_hours_fmt"] = format_24h_hours(r["day_hours_raw"], r["day_fit"])
+        r["pareto_day_layer"] = 0
 
     day_open_idx = [i for i, r in enumerate(records) if r["day_open"]]
-    day_open_rows = [records[i] for i in day_open_idx]
-    day_layers = assign_pareto_layers(day_open_rows, max_layers=3)
-    for r in records:
-        r["pareto_day_layer"] = 0
+    day_layers = assign_pareto_layers([records[i] for i in day_open_idx], max_layers=3)
     for idx, lay in zip(day_open_idx, day_layers):
         records[idx]["pareto_day_layer"] = lay
 
-    # Partition into compact rich interactive arrays + dominated background cloud
     rich_arrays: List[List[Any]] = []
     bg_arrays: List[List[Any]] = []
     for r in records:
@@ -612,6 +580,20 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
             ])
         else:
             bg_arrays.append([r["pred"], r["voi"], r["dist_km"], r["maps_rating"]])
+    return rich_arrays, bg_arrays, len(day_open_idx)
+
+
+def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
+    day_key = args.day.strip().lower()
+    if day_key not in DAY_TO_PLACES_IDX:
+        raise ValueError(f"Unsupported --day {args.day!r}; use monday..sunday")
+    day_idx = DAY_TO_PLACES_IDX[day_key]
+    start_min = parse_hhmm(args.start)
+    end_min = parse_hhmm(args.end)
+
+    records = _load_active_candidates(args)
+    records, closed_dropped = _apply_places_verification(records, args, day_idx, start_min, end_min)
+    rich_arrays, bg_arrays, day_open_count = _partition_pareto_arrays(records)
 
     html = render_pareto_html(
         rich_arrays=rich_arrays,
@@ -636,7 +618,7 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
         "total_active_candidates": len(records),
         "rich_interactive_count": len(rich_arrays),
         "background_cloud_count": len(bg_arrays),
-        "day_open_verified_count": len(day_open_rows),
+        "day_open_verified_count": day_open_count,
         "closed_dropped": closed_dropped,
         "pareto_day_layer1": sorted(
             [r for r in day_open_within_dist if r["pareto_day_layer"] == 1],
@@ -650,8 +632,7 @@ def build_shortlist(args: argparse.Namespace) -> Dict[str, Any]:
         "top_by_pred": sorted(day_open_within_dist, key=lambda x: (-x["pred"], -x["voi"]))[: args.top_n],
         "html_path": str(html_path),
     }
-    summary_path = out_dir / "shortlist_summary.json"
-    summary_path.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+    (out_dir / "shortlist_summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     return summary
 
 

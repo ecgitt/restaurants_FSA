@@ -59,7 +59,7 @@ def predicting(rows):
     with patch('app.services.ml_prediction.bigquery.Client') as client_cls, \
          patch('app.services.ml_prediction.enrich_restaurants_by_fhrsid') as maps, \
          patch('app.services.ml_prediction.execute_gemini_enrichment') as gemini, \
-         patch('scripts.enrich_postcode_demographics.enrich_postcodes') as postcodes:
+         patch('app.services.ml_prediction.enrich_postcodes') as postcodes:
         find_job = MagicMock()
         find_job.result.return_value = rows
         predict_job = MagicMock()

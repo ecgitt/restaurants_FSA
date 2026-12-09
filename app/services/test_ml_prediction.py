@@ -2,6 +2,7 @@ import datetime
 from unittest.mock import patch, MagicMock
 
 from app.core.profile_freshness import GEMINI_PROFILE_MAX_AGE_DAYS
+from app.services.gemini_enrichment import GEMINI_ENRICHMENT_BATCH_SIZE
 from app.services.ml_prediction import generate_predictions
 
 
@@ -471,7 +472,11 @@ class TestPredictionPreFlightGateAndTimeout:
         assert ok is True
         assert mock_maps.call_args.kwargs.get('progress_callback') == progress_messages.append
         assert mock_gemini.call_args.kwargs.get('progress_callback') == progress_messages.append
-        assert any('Audit complete (1 target restaurant(s)): 1 Maps lookups · 1 Gemini profiles (1 batch(es) of 25) · 0 Postcode lookups' in m for m in progress_messages)
+        assert any(
+            f'Audit complete (1 target restaurant(s)): 1 Maps lookups · 1 Gemini profiles (1 batch(es) of {GEMINI_ENRICHMENT_BATCH_SIZE}) · 0 Postcode lookups'
+            in m
+            for m in progress_messages
+        )
         assert any('Scored and updated' in m for m in progress_messages)
 
 

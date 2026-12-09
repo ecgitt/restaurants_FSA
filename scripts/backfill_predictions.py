@@ -28,6 +28,7 @@ import logging
 
 from google.cloud import bigquery
 
+from app.core.bq_client import make_bq_client, wait_for_job
 from app.core.profile_freshness import GEMINI_PROFILE_MAX_AGE_DAYS
 from app.services.ml_prediction import (
     build_find_query,
@@ -81,7 +82,7 @@ def verify_chunk_is_free(client, project_id: str, dataset_id: str, table_id: str
     with the same ids. Returns the number of rows confirmed free.
     """
     query = build_find_query(project_id, dataset_id, table_id, target_fhrsids=fhrsids)
-    rows = list(client.query(query).result())
+    rows = list(wait_for_job(client.query(query), timeout=120.0))
     split = split_enrichment_targets(rows)
 
     needed = {step: split[step] for step in ('maps', 'gemini', 'postcodes') if split[step]}
@@ -108,11 +109,11 @@ def run_backfill(bq_path: str = DEFAULT_BQ_PATH,
                  chunk_size: int = DEFAULT_CHUNK_SIZE) -> dict:
     """Verify the whole batch is free, then score it in chunks."""
     project_id, dataset_id, table_id = bq_path.split(".")
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
 
     candidate_sql = build_candidate_query(bq_path)
     logger.info(f"--- candidates ---\n{candidate_sql}\n")
-    fhrsids = [str(row.fhrsid) for row in client.query(candidate_sql).result()]
+    fhrsids = [str(row.fhrsid) for row in wait_for_job(client.query(candidate_sql), timeout=120.0)]
     chunks = [fhrsids[i:i + chunk_size] for i in range(0, len(fhrsids), chunk_size)]
     result = {'candidates': len(fhrsids), 'chunks': len(chunks), 'verified': 0, 'scored': 0}
 

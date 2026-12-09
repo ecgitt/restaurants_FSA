@@ -27,9 +27,11 @@ like.
 import argparse
 import json
 import logging
+from typing import Any
 
 from google.cloud import bigquery
 
+from app.core.bq_client import make_bq_client, wait_for_job
 from app.core.model_features import (
     feature_select_list,
     feature_source_clause,
@@ -38,7 +40,7 @@ from app.core.model_features import (
     stage1_deterministic_score_sql,
     stage2_training_where_clause,
 )
-from scripts.train_bqml_model import build_create_model_sql, build_training_select
+from app.services.bqml_training import build_create_model_sql, build_training_select
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -112,7 +114,7 @@ OPTIONS(
 ) AS
 SELECT
   m.user_rating,
-  IFNULL(CAST(JSON_EXTRACT_SCALAR(REGEXP_EXTRACT(m.gemini_insights_structured, r'(?s)[{{].*[}}]'), '$.match_score') AS INT64), 0) AS match_score
+  COALESCE(m.match_score, 0) AS match_score
 {feature_source_clause(project_id, dataset_id, source_table)}
 WHERE
   {stage2_training_where_clause('m', 'b')}
@@ -139,7 +141,9 @@ def build_mean_baseline_sql(project_id, dataset_id, source_table, train_predicat
     return f"""WITH train_mean AS (
   SELECT AVG(user_rating) AS mu
   FROM `{source_table}` AS m
-  WHERE (m.in_scope = TRUE OR m.in_scope IS NULL) AND m.user_rating IS NOT NULL
+  WHERE (m.in_scope = TRUE OR m.in_scope IS NULL)
+    AND COALESCE(m.fsa_status, 'active') = 'active'
+    AND m.user_rating IS NOT NULL
   {train_predicate}
 )
 SELECT
@@ -148,7 +152,9 @@ SELECT
   AVG(ABS(m.user_rating - (SELECT mu FROM train_mean))) AS mean_absolute_error,
   SQRT(AVG(POW(m.user_rating - (SELECT mu FROM train_mean), 2))) AS root_mean_squared_error
 FROM `{source_table}` AS m
-WHERE (m.in_scope = TRUE OR m.in_scope IS NULL) AND m.user_rating IS NOT NULL
+WHERE (m.in_scope = TRUE OR m.in_scope IS NULL)
+  AND COALESCE(m.fsa_status, 'active') = 'active'
+  AND m.user_rating IS NOT NULL
 {holdout_predicate}"""
 
 
@@ -182,9 +188,11 @@ def build_match_score_rank_sql(source_table, holdout_predicate) -> str:
     return f"""WITH scored AS (
   SELECT
     m.user_rating,
-    IFNULL(CAST(JSON_EXTRACT_SCALAR(REGEXP_EXTRACT(m.gemini_insights_structured, r'(?s)[{{].*[}}]'), '$.match_score') AS INT64), 0) AS match_score
+    COALESCE(m.match_score, 0) AS match_score
   FROM `{source_table}` AS m
-  WHERE (m.in_scope = TRUE OR m.in_scope IS NULL) AND m.user_rating IS NOT NULL
+  WHERE (m.in_scope = TRUE OR m.in_scope IS NULL)
+    AND COALESCE(m.fsa_status, 'active') = 'active'
+    AND m.user_rating IS NOT NULL
   {holdout_predicate}
 ),
 ranked AS (
@@ -350,40 +358,44 @@ def build_all_statements(project_id, dataset_id, table_id, modulus) -> list:
     ]
 
 
-def run_evaluation(project_id=DEFAULT_PROJECT_ID, dataset_id=DEFAULT_DATASET_ID,
-                   table_id=DEFAULT_TABLE_ID, modulus=DEFAULT_HOLDOUT_MODULUS,
-                   execute=False) -> dict:
-    client = bigquery.Client(project=project_id)
+def _dry_run_statement(client: bigquery.Client, name: str, sql: str, writes: bool) -> None:
+    if not (writes or name in ("split_sizes", "mean_baseline")):
+        logger.info("[%s] not dry-runnable until the model exists", name)
+        return
+    try:
+        job = client.query(sql, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False))
+        logger.info("[%s] valid; %.1f MiB", name, job.total_bytes_processed / (1024**2))
+    except Exception as e:
+        logger.error("[%s] dry run failed: %s", name, e)
+
+
+def _execute_eval_statement(client: bigquery.Client, name: str, sql: str) -> Any:
+    try:
+        rows = [dict(r) for r in wait_for_job(client.query(sql), timeout=300.0)]
+        logger.info("[%s] %s", name, rows[0] if rows else "done")
+        return rows
+    except Exception as e:
+        logger.error("[%s] failed: %s", name, e)
+        return {"error": str(e)}
+
+
+def run_evaluation(
+    project_id=DEFAULT_PROJECT_ID,
+    dataset_id=DEFAULT_DATASET_ID,
+    table_id=DEFAULT_TABLE_ID,
+    modulus=DEFAULT_HOLDOUT_MODULUS,
+    execute=False,
+) -> dict:
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
     results = {}
 
     for name, sql, writes in build_all_statements(project_id, dataset_id, table_id, modulus):
         marker = " (creates a model)" if writes else ""
-        logger.info(f"--- {name}{marker} ---\n{sql}\n")
-
+        logger.info("--- %s%s ---\n%s\n", name, marker, sql)
         if not execute:
-            # ML.EVALUATE against a model that does not exist yet cannot be
-            # dry-run, so only the statements that can be validated are.
-            if writes or name == 'split_sizes' or name == 'mean_baseline':
-                try:
-                    job = client.query(sql, job_config=bigquery.QueryJobConfig(
-                        dry_run=True, use_query_cache=False))
-                    logger.info(f"[{name}] valid; {job.total_bytes_processed / (1024 ** 2):.1f} MiB")
-                except Exception as e:
-                    logger.error(f"[{name}] dry run failed: {e}")
-            else:
-                logger.info(f"[{name}] not dry-runnable until the model exists")
+            _dry_run_statement(client, name, sql, writes)
             continue
-
-        try:
-            rows = [dict(r) for r in client.query(sql).result()]
-            results[name] = rows
-            if rows:
-                logger.info(f"[{name}] {rows[0]}")
-            else:
-                logger.info(f"[{name}] done")
-        except Exception as e:
-            logger.error(f"[{name}] failed: {e}")
-            results[name] = {'error': str(e)}
+        results[name] = _execute_eval_statement(client, name, sql)
 
     return results
 

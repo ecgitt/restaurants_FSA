@@ -31,6 +31,8 @@ import logging
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
+from app.core.bq_client import make_bq_client, wait_for_job
+
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,7 @@ def run_invalidation(bq_path: str = DEFAULT_BQ_PATH,
                      execute: bool = False) -> dict:
     """Report the impact, then clear the stale predictions if asked to."""
     project_id, dataset_id, _ = bq_path.split(".")
-    client = bigquery.Client(project=project_id)
+    client = make_bq_client(project_id, client_cls=bigquery.Client)
 
     try:
         trained_at = read_model_trained_at(client, project_id, dataset_id, model_name)
@@ -100,7 +102,7 @@ def run_invalidation(bq_path: str = DEFAULT_BQ_PATH,
 
     impact_sql = build_impact_query(bq_path, trained_at)
     logger.info(f"--- impact ---\n{impact_sql}\n")
-    impact = dict(list(client.query(impact_sql).result())[0].items())
+    impact = dict(list(wait_for_job(client.query(impact_sql), timeout=60.0))[0].items())
     for key, value in impact.items():
         logger.info(f"  {key:22} {value}")
     logger.info(
@@ -118,7 +120,7 @@ def run_invalidation(bq_path: str = DEFAULT_BQ_PATH,
         return impact
 
     job = client.query(sql)
-    job.result()
+    wait_for_job(job, timeout=120.0)
     logger.info(f"Cleared {job.num_dml_affected_rows} stale predictions.")
     impact['rows_cleared'] = job.num_dml_affected_rows
     return impact

@@ -1,6 +1,7 @@
 import pytest
 from google.cloud import bigquery
-from scripts.train_bqml_model import train_model
+from app.core.bq_client import DEFAULT_PROJECT_ID, make_bq_client
+from app.services.bqml_training import train_model
 
 # Real `bigquery.Client()`, no mock: these run their SQL against the live
 # dataset to prove BQML tolerates malformed JSON.
@@ -8,7 +9,7 @@ pytestmark = pytest.mark.integration
 
 def test_bqml_training_with_bad_json():
     # We will test the query generation by executing a select statement derived from the script
-    client = bigquery.Client()
+    client = make_bq_client(DEFAULT_PROJECT_ID)
     
     query_template = f"""
     SELECT
@@ -26,7 +27,7 @@ def test_bqml_training_with_bad_json():
         assert "Bad int64 value" in str(e)
 
 def test_bqml_training_with_safe_cast():
-    client = bigquery.Client()
+    client = make_bq_client(DEFAULT_PROJECT_ID)
     query_template = f"""
     SELECT
       IFNULL(SAFE_CAST(JSON_EXTRACT_SCALAR(REGEXP_EXTRACT(gemini_insights_structured, r'(?s)[{{].*[}}]'), '$.1_value_and_volume_rating') AS INT64), 0) AS score_1_value_and_volume_rating

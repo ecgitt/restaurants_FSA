@@ -133,3 +133,25 @@ def test_to_utc_datetime():
     parsed = bq_client.to_utc_datetime("2026-12-09T12:00:00Z")
     assert parsed == utc
     assert bq_client.to_utc_datetime("not-a-date") is None
+
+
+def test_no_corp_google_account_references():
+    from pathlib import Path
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[2]
+    forbidden = ("filipegracio@" + "google.com", "filipegracio-" + "genai")
+    tracked = subprocess.check_output(
+        ["git", "ls-files"], cwd=repo_root, text=True
+    ).splitlines()
+    exts = {".py", ".md", ".sh", ".yaml", ".yml", ".json", ".toml"}
+    offenders: list[str] = []
+    for rel in tracked:
+        path = repo_root / rel
+        if path.suffix not in exts or not path.is_file():
+            continue
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        for token in forbidden:
+            if token in content:
+                offenders.append(f"{rel}: contains {token}")
+    assert not offenders, "Forbidden corp references found:\n" + "\n".join(offenders)

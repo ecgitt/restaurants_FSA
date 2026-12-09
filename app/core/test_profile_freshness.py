@@ -225,7 +225,7 @@ class TestBothSurfacesUseIt(unittest.TestCase):
         self.assertNotIn('row.gemini_insights_structured is None', source)
 
     def test_the_training_preflight_calls_it_too(self):
-        source = self._source('scripts/train_bqml_model.py')
+        source = self._source('app/services/bqml_training.py')
         self.assertIn('needs_gemini_profile', source)
         self.assertIn('needs_maps_lookup', source)
         self.assertNotIn('row.gemini_insights_structured is None', source)

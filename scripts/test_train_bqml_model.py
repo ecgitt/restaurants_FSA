@@ -12,7 +12,7 @@ all. `TestADryRunSpendsNothing` is why.
 """
 from unittest.mock import MagicMock, patch
 
-from scripts.train_bqml_model import train_model
+from app.services.bqml_training import train_model
 
 
 class DummyRow:
@@ -38,8 +38,8 @@ def _mock_client(rows):
     return client
 
 
-@patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_a_permanent_maps_miss_does_not_repay_for_places(mock_bq, mock_enrich):
     """Phase 5 nulled the ratings of 243 rows Places has permanently failed on.
 
@@ -53,8 +53,8 @@ def test_a_permanent_maps_miss_does_not_repay_for_places(mock_bq, mock_enrich):
     mock_enrich.assert_not_called()
 
 
-@patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_a_never_looked_up_restaurant_still_gets_enriched(mock_bq, mock_enrich):
     """The guard must not become a blanket off switch."""
     mock_bq.return_value = _mock_client(
@@ -65,7 +65,7 @@ def test_a_never_looked_up_restaurant_still_gets_enriched(mock_bq, mock_enrich):
     mock_enrich.assert_called_once()
 
 
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_the_preflight_selects_the_columns_its_guards_read(mock_bq):
     """A guard on a column the query does not select raises AttributeError,
     which the bare `except` around the pre-flight would downgrade to a warning
@@ -80,7 +80,7 @@ def test_the_preflight_selects_the_columns_its_guards_read(mock_bq):
     assert 'AS has_profile' in check_query
 
 
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_the_preflight_counts_restaurants_and_not_joined_rows(mock_bq):
     """Same fan-out as D-31 and D-32: joining `uk_postcode_demographics`
     returns a row per duplicate normalised postcode. Here it only inflates the
@@ -98,8 +98,8 @@ def test_the_preflight_counts_restaurants_and_not_joined_rows(mock_bq):
     assert 'AS d_postcode' in check_query
 
 
-@patch('app.services.bq_utils.execute_gemini_enrichment')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.execute_gemini_enrichment')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_training_never_refreshes_a_profile_it_already_has(mock_bq, mock_gemini):
     """By default (when no staleness threshold is passed), CLI training fills
     gaps only, however old the profile is."""
@@ -111,8 +111,8 @@ def test_training_never_refreshes_a_profile_it_already_has(mock_bq, mock_gemini)
     mock_gemini.assert_not_called()
 
 
-@patch('app.services.bq_utils.execute_gemini_enrichment')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.execute_gemini_enrichment')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_training_refreshes_stale_or_forced_gemini_profiles_when_configured(mock_bq, mock_gemini):
     """When the user configures `gemini_max_age_days`, `gemini_cutoff_date`, or
     `force_gemini` for training, old profiles are regenerated before training."""
@@ -126,8 +126,8 @@ def test_training_refreshes_stale_or_forced_gemini_profiles_when_configured(mock
     assert mock_gemini.call_args.kwargs['fhrsids'] == ['1']
 
 
-@patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_training_refreshes_stale_maps_lookups_with_force_regen_when_configured(mock_bq, mock_maps):
     """When `maps_max_age_days` or `maps_cutoff_date` is passed to `train_model`,
     stale Maps lookups (including previous misses) are re-queried with `force_regen=True`."""
@@ -140,8 +140,8 @@ def test_training_refreshes_stale_maps_lookups_with_force_regen_when_configured(
     mock_maps.assert_called_once_with(['1'], limit=1, force_regen=True)
 
 
-@patch('app.services.bq_utils.execute_gemini_enrichment')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.execute_gemini_enrichment')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_an_unprofiled_labelled_row_is_still_filled_in(mock_bq, mock_gemini):
     """The gap-filling half. These are labelled rows: a missing profile means
     the model trains on NULL features for a row a human actually rated."""
@@ -169,10 +169,10 @@ class TestADryRunSpendsNothing:
                         gemini_insights_structured=None, gemini_profiled_at=None,
                         d_postcode=None)
 
-    @patch('scripts.enrich_postcode_demographics.enrich_postcodes')
-    @patch('app.services.bq_utils.execute_gemini_enrichment')
-    @patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.enrich_postcodes')
+    @patch('app.services.bqml_training.execute_gemini_enrichment')
+    @patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_a_dry_run_triggers_no_enrichment_of_any_kind(
         self, mock_bq, mock_maps, mock_gemini, mock_postcodes
     ):
@@ -186,10 +186,10 @@ class TestADryRunSpendsNothing:
         mock_gemini.assert_not_called()
         mock_postcodes.assert_not_called()
 
-    @patch('scripts.enrich_postcode_demographics.enrich_postcodes')
-    @patch('app.services.bq_utils.execute_gemini_enrichment')
-    @patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.enrich_postcodes')
+    @patch('app.services.bqml_training.execute_gemini_enrichment')
+    @patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_the_same_row_does_get_enriched_on_a_real_run(
         self, mock_bq, mock_maps, mock_gemini, mock_postcodes
     ):
@@ -203,7 +203,7 @@ class TestADryRunSpendsNothing:
         mock_gemini.assert_called_once()
         mock_postcodes.assert_called_once()
 
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_a_dry_run_submits_nothing_to_bigquery_for_real(self, mock_bq):
         """Stronger than "no enrichment", and the same standard
         `migrate_pillar_columns.py` already holds itself to: every query a dry
@@ -220,7 +220,7 @@ class TestADryRunSpendsNothing:
             assert config is not None, f"submitted without a job_config: {call.args[0]}"
             assert config.dry_run, f"submitted for real: {call.args[0]}"
 
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_a_dry_run_still_validates_the_training_sql(self, mock_bq):
         """Skipping the pre-flight must not turn the dry run into a no-op.
         Validating the generated SQL is the entire point of the flag, and the
@@ -233,10 +233,10 @@ class TestADryRunSpendsNothing:
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert any('CREATE OR REPLACE MODEL' in q for q in submitted)
 
-    @patch('app.services.bq_utils.ensure_model_linear_weights')
-    @patch('app.services.bq_utils.ensure_model_feature_importance')
+    @patch('app.services.bqml_training.ensure_model_linear_weights')
+    @patch('app.services.bqml_training.ensure_model_feature_importance')
     @patch('app.services.ml_prediction.rescore_all_in_scope_predictions', return_value=10)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_sync_training_materializes_feature_importance_and_linear_weights(
         self, mock_bq, _mock_rescore, mock_fi, mock_lw
     ):
@@ -252,11 +252,11 @@ class TestADryRunSpendsNothing:
         mock_lw.assert_called_once()
         assert mock_lw.call_args.kwargs['linear_model_name'] == 'restaurant_preference_model_linear'
 
-    @patch('scripts.train_bqml_model._materialize_model_weight_tables')
-    @patch('scripts.enrich_postcode_demographics.enrich_postcodes')
-    @patch('app.services.bq_utils.execute_gemini_enrichment')
-    @patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training._materialize_model_weight_tables')
+    @patch('app.services.bqml_training.enrich_postcodes')
+    @patch('app.services.bqml_training.execute_gemini_enrichment')
+    @patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_skip_preflight_bypasses_all_enrichment_and_trains_directly(
         self, mock_bq, mock_maps, mock_gemini, mock_postcodes, mock_materialize
     ):
@@ -286,7 +286,7 @@ class TestTheDryRunHandsBackItsAnswer:
     """`--dry-run`'s result is the byte estimate, and until D-28 it was logged
     and thrown away. The UI's validate button has nothing else to report."""
 
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_it_returns_the_bytes_the_query_would_process(self, mock_bq):
         client = _mock_client([])
         client.query.side_effect = None
@@ -303,7 +303,7 @@ class TestReadingBackAnAsyncJob:
     to fifteen minutes. Nothing read the other end of that until D-28."""
 
     def _status(self, state='DONE', error_result=None, location='EU'):
-        from scripts.train_bqml_model import training_job_status
+        from app.services.bqml_training import training_job_status
 
         client = MagicMock()
         client.get_dataset.return_value.location = location
@@ -312,7 +312,7 @@ class TestReadingBackAnAsyncJob:
         job.error_result = error_result
         client.get_job.return_value = job
 
-        with patch('scripts.train_bqml_model.bigquery.Client', return_value=client):
+        with patch('app.services.bqml_training.bigquery.Client', return_value=client):
             return training_job_status('p', 'd', 'job-1'), client
 
     def test_a_running_job_reports_running(self):
@@ -344,9 +344,9 @@ class TestStrictPreFlightGateAndOrdering:
     regenerated, and must abort rather than train on stale profiles if
     regeneration fails, times out, or leaves >5% of target rows unrefreshed."""
 
-    @patch('app.services.bq_utils.execute_gemini_enrichment')
-    @patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid')
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.execute_gemini_enrichment')
+    @patch('app.services.bqml_training.enrich_restaurants_by_fhrsid')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_maps_regeneration_always_runs_before_gemini_regeneration(
         self, mock_bq, mock_maps, mock_gemini
     ):
@@ -361,8 +361,8 @@ class TestStrictPreFlightGateAndOrdering:
 
         assert call_order == ['maps', 'gemini']
 
-    @patch('app.services.bq_utils.execute_gemini_enrichment', return_value=False)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.execute_gemini_enrichment', return_value=False)
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_failed_gemini_enrichment_aborts_training_before_create_model(
         self, mock_bq, mock_gemini
     ):
@@ -380,8 +380,8 @@ class TestStrictPreFlightGateAndOrdering:
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert not any('CREATE OR REPLACE MODEL' in q for q in submitted)
 
-    @patch('scripts.enrich_maps_data.enrich_restaurants_by_fhrsid', return_value=0)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.enrich_restaurants_by_fhrsid', return_value=0)
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_failed_maps_enrichment_aborts_training_before_create_model(
         self, mock_bq, mock_maps
     ):
@@ -397,8 +397,8 @@ class TestStrictPreFlightGateAndOrdering:
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert not any('CREATE OR REPLACE MODEL' in q for q in submitted)
 
-    @patch('app.services.bq_utils.execute_gemini_enrichment', return_value=True)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.execute_gemini_enrichment', return_value=True)
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_post_enrichment_verification_aborts_when_over_5_percent_remain_stale(
         self, mock_bq, mock_gemini
     ):
@@ -432,8 +432,8 @@ class TestStrictPreFlightGateAndOrdering:
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert not any('CREATE OR REPLACE MODEL' in q for q in submitted)
 
-    @patch('app.services.bq_utils.execute_gemini_enrichment', return_value=True)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.execute_gemini_enrichment', return_value=True)
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_post_enrichment_verification_passes_when_within_5_percent_tolerance(
         self, mock_bq, mock_gemini
     ):
@@ -466,10 +466,10 @@ class TestStrictPreFlightGateAndOrdering:
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert any('CREATE OR REPLACE MODEL' in q for q in submitted)
 
-    @patch('app.services.bq_utils.ensure_model_linear_weights')
-    @patch('app.services.bq_utils.ensure_model_feature_importance')
+    @patch('app.services.bqml_training.ensure_model_linear_weights')
+    @patch('app.services.bqml_training.ensure_model_feature_importance')
     @patch('app.services.ml_prediction.rescore_all_in_scope_predictions', return_value=10)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_sync_training_materializes_feature_importance_and_linear_weights(
         self, mock_bq, _mock_rescore, mock_fi, mock_lw
     ):
@@ -492,7 +492,7 @@ class TestStage2TrainingAndModelFamilies:
     and companion linear model orchestration."""
 
     def test_training_select_filters_to_stage2_and_weights_visited_2x(self):
-        from scripts.train_bqml_model import build_training_select
+        from app.services.bqml_training import build_training_select
 
         sql = build_training_select('p', 'd', 'p.d.t', model_family='boosted_tree')
         assert 'm.pillar_is_sit_down IS TRUE' in sql
@@ -503,7 +503,7 @@ class TestStage2TrainingAndModelFamilies:
         assert 'd.imd_rank' not in sql
 
     def test_linear_reg_training_select_includes_location_and_4_2_1_counterweights(self):
-        from scripts.train_bqml_model import build_training_select
+        from app.services.bqml_training import build_training_select
 
         sql = build_training_select('p', 'd', 'p.d.t', model_family='linear_reg')
         assert 'm.localauthorityname' in sql
@@ -513,7 +513,7 @@ class TestStage2TrainingAndModelFamilies:
         assert ', 2, 1))' in sql
 
     def test_boosted_tree_options_use_shallow_regularized_hyperparameters(self):
-        from scripts.train_bqml_model import build_create_model_sql
+        from app.services.bqml_training import build_create_model_sql
 
         sql = build_create_model_sql('p', 'd', 'p.d.t', 'p.d.m', model_family='boosted_tree')
         assert "model_type='BOOSTED_TREE_REGRESSOR'" in sql
@@ -528,7 +528,7 @@ class TestStage2TrainingAndModelFamilies:
         assert 'd.imd_rank' not in sql
 
     def test_linear_reg_options_use_ridge_regularization(self):
-        from scripts.train_bqml_model import build_create_model_sql
+        from app.services.bqml_training import build_create_model_sql
 
         sql = build_create_model_sql('p', 'd', 'p.d.t', 'p.d.m_lin', model_family='linear_reg')
         assert "model_type='LINEAR_REG'" in sql
@@ -537,7 +537,7 @@ class TestStage2TrainingAndModelFamilies:
         assert 'm.localauthorityname' in sql
         assert 'd.imd_rank' in sql
 
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_train_model_trains_companion_linear_model_by_default(self, mock_bq):
         client = _mock_client([])
         mock_bq.return_value = client
@@ -549,8 +549,8 @@ class TestStage2TrainingAndModelFamilies:
         assert any('CREATE OR REPLACE MODEL `p.d.restaurant_preference_model`' in q for q in submitted)
         assert any('MERGE `p.d.t` T' in q and 'ML.PREDICT(MODEL `p.d.restaurant_preference_model`' in q for q in submitted)
 
-    @patch('app.services.bq_utils.execute_gemini_enrichment', return_value=True)
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.execute_gemini_enrichment', return_value=True)
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_refresh_missing_stage2_pillars_triggers_gemini_for_unpopulated_rows(
         self, mock_bq, mock_gemini
     ):
@@ -575,9 +575,9 @@ class TestStage2TrainingAndModelFamilies:
         mock_gemini.assert_called_once()
         assert mock_gemini.call_args.kwargs['fhrsids'] == ['10']
 
-    @patch('scripts.train_bqml_model.bigquery.Client')
+    @patch('app.services.bqml_training.bigquery.Client')
     def test_training_select_keeps_delisted_ratings_while_preflight_excludes_delisted(self, mock_bq):
-        from scripts.train_bqml_model import build_training_select, run_jit_preflight
+        from app.services.bqml_training import build_training_select, run_jit_preflight
 
         tree_sql = build_training_select('p', 'd', 'p.d.t', model_family='boosted_tree')
         lin_sql = build_training_select('p', 'd', 'p.d.t', model_family='linear_reg')

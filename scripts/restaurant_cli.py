@@ -27,7 +27,7 @@ from app.core.bq_client import (
     validate_bq_identifier,
     wait_for_job,
 )
-from app.core.data_processing import calculate_restaurant_priority
+from app.core.priority_scoring import calculate_restaurant_priority
 from app.core.profile_freshness import (
     GEMINI_PROFILE_MAX_AGE_DAYS,
     MAPS_LOOKUP_MAX_AGE_DAYS,
@@ -36,18 +36,16 @@ from app.core.profile_freshness import (
     summarise_gemini_freshness,
     summarise_maps_freshness,
 )
-from app.services.bq_utils import (
-    GEMINI_ENRICHMENT_BATCH_SIZE,
-    bulk_update_reviews,
-    fetch_system_diagnostics,
-    load_filtered_data_from_bq,
-)
+from app.services.bq_ingest import load_filtered_data_from_bq
+from app.services.bqml_training import _materialize_model_weight_tables, training_job_status
+from app.services.diagnostics import fetch_system_diagnostics
+from app.services.gemini_enrichment import GEMINI_ENRICHMENT_BATCH_SIZE
 from app.services.ml_prediction import (
     build_find_query,
     generate_predictions,
     rescore_all_in_scope_predictions,
 )
-from scripts.train_bqml_model import _materialize_model_weight_tables, training_job_status
+from app.services.review_store import bulk_update_reviews
 
 QUEUE_MODES = ("desk-voi", "confirm-desk", "needs-source")
 

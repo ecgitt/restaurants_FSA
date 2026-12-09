@@ -1,8 +1,8 @@
 import pytest
 from unittest.mock import patch, MagicMock
-from scripts.train_bqml_model import train_model
+from app.services.bqml_training import train_model
 
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_train_model_async(mock_client_class):
     mock_client = MagicMock()
     mock_client_class.return_value = mock_client
@@ -22,8 +22,8 @@ def test_train_model_async(mock_client_class):
     assert mock_client.query.call_count == 2
     assert mock_query_job.result.call_count == 1
 
-@patch('scripts.train_bqml_model._materialize_model_weight_tables')
-@patch('scripts.train_bqml_model.bigquery.Client')
+@patch('app.services.bqml_training._materialize_model_weight_tables')
+@patch('app.services.bqml_training.bigquery.Client')
 def test_train_model_sync(mock_client_class, mock_materialize):
     mock_client = MagicMock()
     mock_client_class.return_value = mock_client

@@ -1,7 +1,7 @@
 import unittest # Changed from pytest to unittest for consistency with TestAppendToBigQuery
 from unittest.mock import MagicMock, patch
-from app.core.data_processing import process_and_update_master_data
-from app.services.bq_utils import ORIGINAL_COLUMNS_TO_KEEP # Import ORIGINAL_COLUMNS_TO_KEEP
+from app.services.bq_ingest import ORIGINAL_COLUMNS_TO_KEEP
+from app.services.fsa_ingest import process_and_update_master_data
 from datetime import datetime
 import pandas as pd # Added for potential pd.NA usage if needed by tested functions directly
 import io
@@ -258,7 +258,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
             self.assertNotIn('ExtraInfo', r_new)
             self.assertNotIn('AnotherExtra', r_new)
 
-    @patch('app.core.data_processing.datetime')
+    @patch('app.services.fsa_ingest.datetime')
     def test_duplicate_fhrsid_in_api_data_is_added_once(self, mock_datetime):
         mock_datetime_str = "2023-10-28"
         mock_datetime.now.return_value.strftime.return_value = mock_datetime_str
@@ -296,7 +296,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         self.assertIn("101", result_fhrsids, "FHRSID 101 should be in the results.")
         self.assertIn("Identified 2 unique new restaurant", message)
 
-    @patch('app.core.data_processing.datetime')
+    @patch('app.services.fsa_ingest.datetime')
     def test_canonical_fhrsid_deduplication_and_non_numeric(self, mock_datetime):
         mock_datetime_str = "2023-11-15"
         mock_datetime.now.return_value.strftime.return_value = mock_datetime_str
@@ -335,7 +335,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         expected_fhrsids = sorted(["789", "a2y", "def"])
         self.assertEqual(added_fhrsids, expected_fhrsids, "FHRSIDs of new restaurants should be the canonical forms.")
 
-    @patch('app.core.data_processing.datetime')
+    @patch('app.services.fsa_ingest.datetime')
     def test_deduplication_with_corrected_fhrsid_key(self, mock_datetime):
         mock_date_str = "2024-01-01"
         mock_datetime.now.return_value.strftime.return_value = mock_date_str
@@ -378,7 +378,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         expected_fhrsids = sorted(["789", "xyz"])
         self.assertEqual(added_fhrsids, expected_fhrsids)
 
-    @patch('app.core.data_processing.datetime')
+    @patch('app.services.fsa_ingest.datetime')
     def test_maps_link_not_added(self, mock_datetime):
         """
         Test that 'Maps Link' is NOT added to processed restaurants.
@@ -399,7 +399,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         r_new = new_restaurants[0]
         self.assertNotIn('Maps Link', r_new)
 
-    @patch('app.core.data_processing.datetime')
+    @patch('app.services.fsa_ingest.datetime')
     def test_deduplication_edge_cases_non_numeric(self, mock_datetime):
         """
         Test that deduplication handles casing and whitespace differences in NON-NUMERIC FHRSID.
@@ -428,65 +428,6 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         # Should only contain 'NewID' (normalized to 'newid')
         self.assertEqual(len(new_restaurants), 1)
         self.assertEqual(new_restaurants[0]['FHRSID'], "newid")
-
-
-if __name__ == '__main__':
-    unittest.main()
-
-
-
-from app.core.data_processing import enhance_dataframe_with_insights
-from app.core.pillar_schema import ALL_COLUMNS
-import math
-
-
-class TestEnhanceDataframeWithInsights(unittest.TestCase):
-    """The pillars arrive from BigQuery as typed columns now.
-
-    This used to call `parse_insight_row` on every row of every Streamlit
-    rerun, each call running `json.loads` over the raw profile and rebuilding a
-    flat naming convention that existed nowhere else. The Phase 5 backfill and
-    the Phase 6 dual-write made that work redundant; the columns are already
-    there and already typed.
-    """
-
-    def test_the_typed_columns_pass_through_untouched(self):
-        df = pd.DataFrame([{'fhrsid': '1', 'match_score': 88, 'pillar_value_rating': 7,
-                            'pillar_geo_specificity': 'HYPER_REGIONAL'}])
-        out = enhance_dataframe_with_insights(df)
-        self.assertEqual(out.loc[0, 'match_score'], 88)
-        self.assertEqual(out.loc[0, 'pillar_value_rating'], 7)
-        self.assertEqual(out.loc[0, 'pillar_geo_specificity'], 'HYPER_REGIONAL')
-
-    def test_every_pillar_column_exists_afterwards(self):
-        """`DISPLAY_COLUMNS` names all fourteen; a frame that lacks one would
-        leave the grid ordering a column that is not there."""
-        out = enhance_dataframe_with_insights(pd.DataFrame([{'fhrsid': '1'}]))
-        for column in ALL_COLUMNS:
-            self.assertIn(column, out.columns)
-
-    def test_a_missing_column_reads_as_missing_not_zero(self):
-        out = enhance_dataframe_with_insights(pd.DataFrame([{'fhrsid': '1'}]))
-        self.assertTrue(pd.isna(out.loc[0, 'match_score']))
-
-    def test_the_raw_json_is_no_longer_parsed(self):
-        """The blob stays as the audit trail, but nothing reads it per row. A
-        profile whose typed columns were never backfilled stays empty rather
-        than being re-derived on the fly."""
-        df = pd.DataFrame([{'fhrsid': '1',
-                            'gemini_insights_structured': '{"match_score": 91}'}])
-        out = enhance_dataframe_with_insights(df)
-        self.assertTrue(pd.isna(out.loc[0, 'match_score']))
-        self.assertEqual(out.loc[0, 'gemini_insights_structured'], '{"match_score": 91}')
-
-    def test_an_empty_frame_is_returned_unchanged(self):
-        empty = pd.DataFrame()
-        self.assertTrue(enhance_dataframe_with_insights(empty).empty)
-
-    def test_it_does_not_mutate_the_frame_it_was_given(self):
-        df = pd.DataFrame([{'fhrsid': '1'}])
-        enhance_dataframe_with_insights(df)
-        self.assertEqual(list(df.columns), ['fhrsid'])
 
 
 class TestPlausibleConflictScore(unittest.TestCase):

@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import patch, MagicMock
-from app.core.data_processing import parse_coordinates, fetch_data_for_all_coordinates
+from app.services.fsa_ingest import parse_coordinates, fetch_data_for_all_coordinates
 
 def test_parse_coordinates_valid():
     input_str = "0.1, 51.5\n-0.2, 52.0"
@@ -22,9 +22,9 @@ def test_parse_coordinates_empty():
     assert result == []
     assert errors == []
 
-import app.core.data_processing
+import app.services.fsa_ingest
 
-@patch.object(app.core.data_processing, 'fetch_api_data')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_fetch_data_for_all_coordinates(mock_fetch):
     # Setup mock
     # First call returns one establishment, second call returns None (end of pagination/list)
@@ -41,8 +41,8 @@ def test_fetch_data_for_all_coordinates(mock_fetch):
     assert mock_fetch.call_count >= 1
 
 
-@patch.object(app.core.data_processing, 'time')
-@patch.object(app.core.data_processing, 'fetch_api_data')
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_fetch_data_for_all_coordinates_stops_at_the_page_cap(mock_fetch, _mock_time):
     """An API that never returns a short page must not loop forever.
 
@@ -60,8 +60,8 @@ def test_fetch_data_for_all_coordinates_stops_at_the_page_cap(mock_fetch, _mock_
     assert len(results) == 6
 
 
-@patch.object(app.core.data_processing, 'time')
-@patch.object(app.core.data_processing, 'fetch_api_data')
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_fetch_data_for_all_coordinates_warns_when_capped(mock_fetch, _mock_time, caplog):
     mock_fetch.return_value = {'FHRSEstablishment': {'EstablishmentCollection': {
         'EstablishmentDetail': [{'id': 1}]}}}
@@ -71,8 +71,8 @@ def test_fetch_data_for_all_coordinates_warns_when_capped(mock_fetch, _mock_time
     assert any('page limit' in r.message.lower() for r in caplog.records)
 
 
-@patch.object(app.core.data_processing, 'time')
-@patch.object(app.core.data_processing, 'fetch_api_data')
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_page_cap_applies_per_coordinate(mock_fetch, _mock_time):
     """One exhausted coordinate must not shorten the next one's fetch."""
     mock_fetch.return_value = {'FHRSEstablishment': {'EstablishmentCollection': {
@@ -83,8 +83,8 @@ def test_page_cap_applies_per_coordinate(mock_fetch, _mock_time):
     assert mock_fetch.call_count == 4
 
 
-@patch.object(app.core.data_processing, 'time')
-@patch.object(app.core.data_processing, 'fetch_api_data')
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_fetch_data_for_all_coordinates_propagates_api_errors(mock_fetch, _mock_time):
     from app.services.api_client import FSAAPIError
 

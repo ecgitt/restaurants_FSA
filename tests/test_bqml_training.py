@@ -1,8 +1,8 @@
 import pytest
 from unittest.mock import patch, MagicMock
-from scripts.train_bqml_model import train_model
+from app.services.bqml_training import train_model
 
-@patch("scripts.train_bqml_model.bigquery.Client")
+@patch("app.services.bqml_training.bigquery.Client")
 def test_bqml_training_dry_run(mock_bq_client):
     mock_client = MagicMock()
     mock_bq_client.return_value = mock_client
@@ -19,7 +19,7 @@ def test_bqml_training_dry_run(mock_bq_client):
     )
     assert job_id is not None or mock_client.query.called
 
-@patch("scripts.train_bqml_model.bigquery.Client")
+@patch("app.services.bqml_training.bigquery.Client")
 def test_bqml_training_async(mock_bq_client):
     mock_client = MagicMock()
     mock_bq_client.return_value = mock_client

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import requests
 
-from scripts.reconcile_fsa_liveness import (
+from app.services.fsa_liveness import (
     build_candidates_query,
     build_carry_over_sql,
     build_link_superseded_sql,
