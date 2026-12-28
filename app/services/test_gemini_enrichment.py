@@ -6,6 +6,9 @@ renamed on one side only, or a stray brace in the prompt text, fails at
 """
 import json
 import string
+import threading
+import time
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,11 +16,13 @@ from app.core.pillar_schema import PILLAR_FIELDS, sql_json_object_regex
 from app.services.gemini_enrichment import (
     GEMINI_BQ_TIMEOUT_SECONDS,
     GEMINI_ENRICHMENT_BATCH_SIZE,
+    GEMINI_ENRICHMENT_MAX_CONCURRENCY,
     MODEL_PARAMS_JSON,
     SCRIPT_BULK_UPDATE_MERGE,
     SCRIPT_GENERATE_INSIGHTS,
     SCRIPT_IDENTIFY_RECENTS,
     SCRIPT_MERGE_INSIGHTS,
+    execute_gemini_enrichment,
 )
 
 
@@ -112,6 +117,72 @@ def test_model_params_enable_google_search_and_maps_grounding():
     assert 'GROUNDING & RESEARCH PROTOCOL' in sys_text
     assert 'Anti-Hallucination & Sparse-Evidence Rule' in sys_text
     assert 'Integer (1-5)' in sys_text
+
+
+def test_prompt_softly_leans_away_from_takeaway_primary_without_hard_caps():
+    """Soft takeaway-primary lean preserves humble sit-down dining rooms while steering
+    `dining_pace_score` and `match_score` away from takeaway counters with secondary seats."""
+    params = json.loads(MODEL_PARAMS_JSON)
+    sys_text = params['systemInstruction']['parts'][0]['text']
+    assert 'Takeaway-Primary / Counter-Order Lean' in sys_text
+    assert 'deducting 8-15 points' in sys_text
+    assert 'Do NOT penalize humble, no-frills proper sit-down dining rooms' in sys_text
+    assert 'cap `match_score` at `<= 60`' not in sys_text
+    assert GEMINI_ENRICHMENT_MAX_CONCURRENCY == 3
+
+
+def test_parallel_batch_enrichment_runs_ai_generate_concurrently_and_serializes_merge():
+    """Multi-batch enrichment runs AI.GENERATE concurrently while serializing BigQuery MERGE."""
+    state_lock = threading.Lock()
+    in_flight_generate = 0
+    max_in_flight_generate = 0
+    in_flight_merge = 0
+    max_in_flight_merge = 0
+    generate_barrier = threading.Barrier(3, timeout=5.0)
+
+    def fake_query(sql: str):
+        job = MagicMock()
+        job.num_dml_affected_rows = 2
+
+        def fake_result(timeout=None):
+            nonlocal in_flight_generate, max_in_flight_generate, in_flight_merge, max_in_flight_merge
+            if 'AI.GENERATE' in sql:
+                with state_lock:
+                    in_flight_generate += 1
+                    max_in_flight_generate = max(max_in_flight_generate, in_flight_generate)
+                generate_barrier.wait()
+                with state_lock:
+                    in_flight_generate -= 1
+                return []
+            if 'MERGE `' in sql:
+                with state_lock:
+                    in_flight_merge += 1
+                    max_in_flight_merge = max(max_in_flight_merge, in_flight_merge)
+                time.sleep(0.05)
+                with state_lock:
+                    in_flight_merge -= 1
+                return []
+            return []
+
+        job.result.side_effect = fake_result
+        return job
+
+    mock_client = MagicMock()
+    mock_client.query.side_effect = fake_query
+
+    ok = execute_gemini_enrichment(
+        project_id='p',
+        dataset_id='d',
+        master_table_id='t',
+        fhrsids=['1', '2', '3', '4', '5', '6'],
+        batch_size=2,
+        max_concurrency=3,
+        client=mock_client,
+    )
+    assert ok is True
+    assert max_in_flight_generate == 3
+    assert max_in_flight_merge == 1
+    assert mock_client.delete_table.call_count == 6
 
 
 def test_model_params_carry_no_triple_quote():

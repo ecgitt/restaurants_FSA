@@ -963,6 +963,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
             master_table_id='t',
             fhrsids=fhrsids,
             batch_size=25,
+            max_concurrency=1,
             progress_callback=progress_msgs.append,
         )
 
@@ -1089,6 +1090,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
                 master_table_id='t',
                 fhrsids=[str(i) for i in range(20)],
                 batch_size=1,
+                max_concurrency=1,
             )
 
         self.assertTrue(run_case(1))

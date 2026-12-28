@@ -96,6 +96,16 @@ class TestFeatureList(unittest.TestCase):
             self.assertIn(alias, FEATURE_ALIASES, alias)
             self.assertIn(f"AS {alias}", sql, alias)
 
+    def test_collinear_dine_in_table_service_score_is_removed(self):
+        """`dine_in_table_service_score` (`pillar_dining_pace * pillar_is_sit_down`)
+        was collinear with `pillar_dining_pace` and carried a negative linear weight
+        that cancelled dining-pace signal; removing it lets `pillar_dining_pace` act cleanly."""
+        sql = feature_select_list()
+        self.assertNotIn('dine_in_table_service_score', ENGINEERED_FEATURE_ALIASES)
+        self.assertNotIn('dine_in_table_service_score', FEATURE_ALIASES)
+        self.assertNotIn('dine_in_table_service_score', TREE_FEATURE_ALIASES)
+        self.assertNotIn('dine_in_table_service_score', sql)
+
     def test_the_label_is_selected(self):
         """BQML reads `user_rating` as input_label_cols; without it, training
         fails outright."""

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from google.cloud import bigquery
@@ -22,6 +24,7 @@ from app.core.profile_freshness import max_allowed_enrichment_failures
 logger = logging.getLogger(__name__)
 
 GEMINI_ENRICHMENT_BATCH_SIZE = 10
+GEMINI_ENRICHMENT_MAX_CONCURRENCY = 3
 GEMINI_BQ_TIMEOUT_SECONDS = 300.0
 
 TEMP_TABLE_OPTIONS = "OPTIONS(expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 1 DAY))"
@@ -45,7 +48,7 @@ _SYSTEM_INSTRUCTION_TEXT = (
     "  2. The ''Native Enclave'': The user seeks validation from the *culture of origin*, not the mainstream media. They avoid ''Date Night'' spots/influencer traps and seek ''Community Institutions.''\n"
     "  3. Uncompromising Specificity: The user rejects generic labels (e.g., ''Italian'') in favor of specific origins (e.g., ''Sicilian'') and distinct, strong flavors. The user wants to avoid ''lowest common denominator'' restaurants that are usually for tourists or generic group outings and drinking.\n"
     "  4. The user is a foodie and an explorer. They are not afraid of trying new and authentic foods and do not want bland or fusion food.\n"
-    "  5. Establishment Integrity: The user requires a sit-down restaurant environment. They do NOT want cafes, bakeries, delis, takeaways, or fast food.\n\n"
+    "  5. Establishment Integrity: The user wants a genuine sit-down restaurant dinner out, NOT cafes, bakeries, delis, takeaways, or fast food. Humble, zero-frills, brightly lit local dining rooms are completely welcome when seated dining is the main experience—but venues whose core business is takeaway/delivery orders and that merely offer a handful of casual seats or stools are a poor fit for an evening meal out.\n\n"
     "### GROUNDING & RESEARCH PROTOCOL (Google Maps + Google Search)\n"
     "  You have access to both **Google Maps** (`googleMaps`) and **Google Search** (`googleSearch`) grounding tools. Use both to investigate each target:\n"
     "  1. **Entity Disambiguation & Venue Grounding (Google Maps)**:\n"
@@ -91,13 +94,19 @@ _SYSTEM_INSTRUCTION_TEXT = (
     "       * `CAFE_BAKERY_DELI`: Cafes, Coffee Shops, Bakeries, Patisseries, Cake/Dessert Shops, Delicatessens, Sandwich Bars, Bubble Tea Shops.\n"
     "       * `FAST_FOOD_JOINT`: Fast Food, Fried Chicken joints, Burger/Kebab Takeaways, Counter-only Takeout, Street Food Stalls, Dark/Ghost Kitchens, Supermarket Counters, Catering/Schools/Care Homes, and Drinking-led Bars/Pubs without a full sit-down restaurant kitchen.\n\n"
     "  7. PLAUSIBLE SIT-DOWN DISCRIMINATORS (Within-Restaurant Tie-Breakers — `1-5` Integer Scale):\n"
-    "     - `dining_pace_score`: 1 = counter-order/QR-code/fast-turnover canteen/cramped stool seating; 3 = standard casual table service; 5 = unhurried, warm, linger-friendly hospitality built for a long evening meal with a partner.\n"
+    "     - `dining_pace_score`: Carefully distinguish humble sit-down restaurants from takeaway-first shops with secondary seating:\n"
+    "       * 1 = takeaway/delivery-primary counter or cramped stool-only shop where seated dining is an afterthought;\n"
+    "       * 2 = takeaway-heavy hybrid, fast-turnover canteen, lunch-only tiny room, or counter-order spot with a few casual tables where evening sit-down dining feels rushed or secondary;\n"
+    "       * 3 = humble, low-key, zero-frills proper sit-down restaurant where seated dining is genuinely the main business (basic decor is totally fine);\n"
+    "       * 4 = comfortable casual sit-down restaurant with proper table service suited to a relaxed evening meal;\n"
+    "       * 5 = unhurried, warm, linger-friendly hospitality built for a long evening meal with a partner.\n"
     "     - `cooking_quality_score`: 1 = pre-batched/reheated/central-kitchen/heavy-grease/inconsistent; 3 = competent standard restaurant execution; 5 = unmistakable scratch cooking, hand-made noodles/breads/pastes, wok hei or charcoal mastery, and vibrant fresh aromatics.\n"
     "     - `anti_hype_score`: 1 = viral TikTok/Instagram queue trap, PR-driven opening, or tourist-facing chainlet where hype exceeds plate quality; 3 = normal neighbourhood visibility; 5 = zero-PR word-of-mouth local institution where 100% of the reputation comes from the kitchen.\n\n"
     "   ### SCORING LOGIC (The ''Match Score'' Algorithm, 0-100):\n"
     "      - The ''match_score'' (0-100) MUST be a rigorous composite of the pillar evaluations.\n"
     "      - Base calculation: Average the numeric pillar scores (Pillars 1, 2, 3, 5, and 7 on the 1-5 scale, normalized to 0-100 where 3.0/5 = 60).\n"
     "      - **Strict Exclusion Cap**: If `is_sit_down_restaurant` is `false` (Pillar 6 violation), heavily penalize (subtract 25-35 points) and **cap `match_score` at `<= 35`**.\n"
+    "      - **Takeaway-Primary / Counter-Order Lean**: When a venue technically allows dine-in (`is_sit_down_restaurant: true`) but operates primarily as a takeaway/delivery shop, fast-turnover canteen, or counter-order spot with only secondary seating (`dining_pace_score <= 2`), reflect that weaker dinner-out fit by deducting 8-15 points from `match_score`. Do NOT penalize humble, no-frills proper sit-down dining rooms (`dining_pace_score >= 3`).\n"
     "      - **Geographic & Generic Penalty**: Subtract 10-15 points for `GENERIC_NATIONAL` concepts with generic/crowd-pleasing menus.\n"
     "      - **Regional & Uncompromising Bonus**: Add 5-10 points for `HYPER_LOCAL_CITY` (or strong `BROAD_REGIONAL`) combined with high Pillar 5 (`>= 4`) uncompromising signals.\n"
     "      - **Sparse-Evidence Cap**: If the establishment cannot be verified online or has no meaningful menu/review evidence, **cap `match_score` at `<= 45`**.\n\n"
@@ -313,6 +322,7 @@ def _execute_single_gemini_batch(
     model_endpoint: str,
     batch_ids: list[str],
     query_timeout: float | None,
+    merge_lock: threading.Lock | None = None,
 ) -> tuple[int, bool]:
     run_id = uuid.uuid4().hex[:12]
     recents_table_id = f"recents_{run_id}"
@@ -352,8 +362,13 @@ def _execute_single_gemini_batch(
             source_table_insights=insights_table_id,
             target_table_master=master_table_id,
         )
-        job = client.query(q_merge)
-        wait_for_job(job, timeout=timeout)
+        if merge_lock is not None:
+            with merge_lock:
+                job = client.query(q_merge)
+                wait_for_job(job, timeout=timeout)
+        else:
+            job = client.query(q_merge)
+            wait_for_job(job, timeout=timeout)
         dml_rows = getattr(job, "num_dml_affected_rows", None)
         if isinstance(dml_rows, int):
             return dml_rows, True
@@ -377,6 +392,7 @@ def _run_gemini_batch_with_recovery(
     query_timeout: float | None,
     retried_singles: set[str],
     progress_callback: Callable[[str], None] | None = None,
+    merge_lock: threading.Lock | None = None,
 ) -> tuple[int, bool, list[str]]:
     try:
         merged, tracked = _execute_single_gemini_batch(
@@ -388,6 +404,7 @@ def _run_gemini_batch_with_recovery(
             model_endpoint,
             batch_ids,
             query_timeout,
+            merge_lock=merge_lock,
         )
         return merged, tracked, []
     except TimeoutError as e:
@@ -416,6 +433,7 @@ def _run_gemini_batch_with_recovery(
                 query_timeout,
                 retried_singles,
                 progress_callback,
+                merge_lock=merge_lock,
             )
             right_m, right_t, right_f = _run_gemini_batch_with_recovery(
                 client,
@@ -428,6 +446,7 @@ def _run_gemini_batch_with_recovery(
                 query_timeout,
                 retried_singles,
                 progress_callback,
+                merge_lock=merge_lock,
             )
             return left_m + right_m, (left_t or right_t), left_f + right_f
 
@@ -446,12 +465,69 @@ def _run_gemini_batch_with_recovery(
                 query_timeout,
                 retried_singles,
                 progress_callback,
+                merge_lock=merge_lock,
             )
         logger.error("Single-row Gemini timeout persisted for fhrsid=%s (%s); skipping.", fid, e)
         return 0, False, [fid]
     except Exception as e:
         logger.error("Error during Gemini enrichment for %d row(s) (%s): %s", len(batch_ids), batch_ids, e)
         return 0, False, list(batch_ids)
+
+
+def _resolve_target_fhrsids(
+    bq_client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    master_table_id: str,
+    days_recent: int,
+    excluded_locations: list[str] | None,
+    fhrsids: list[str] | None,
+    query_timeout: float | None,
+    progress_callback: Callable[[str], None] | None,
+) -> list[str]:
+    if fhrsids is not None:
+        return [str(f).strip() for f in fhrsids if f is not None and str(f).strip()]
+    if progress_callback:
+        progress_callback("✨ Resolving recent unprofiled restaurants for Gemini enrichment...")
+    return _resolve_recent_fhrsids(
+        bq_client,
+        project_id,
+        dataset_id,
+        master_table_id,
+        days_recent,
+        excluded_locations,
+        query_timeout,
+    )
+
+
+def _passes_enrichment_tolerance(
+    total_target: int,
+    total_merged: int,
+    tracked_dml_counts: bool,
+    failed_fhrsids: list[str],
+) -> bool:
+    allowed_failures = max_allowed_enrichment_failures(total_target)
+    if len(failed_fhrsids) > allowed_failures:
+        logger.error(
+            "Gemini enrichment failed for %d/%d rows (allowed <= %d): %s",
+            len(failed_fhrsids),
+            total_target,
+            allowed_failures,
+            failed_fhrsids[:20],
+        )
+        return False
+    if tracked_dml_counts:
+        shortfall = total_target - total_merged
+        if shortfall > allowed_failures:
+            logger.error(
+                "Gemini enrichment merged only %d/%d profiles (%d failed/NULL, allowed <= %d).",
+                total_merged,
+                total_target,
+                shortfall,
+                allowed_failures,
+            )
+            return False
+    return True
 
 
 def execute_gemini_enrichment(
@@ -465,29 +541,33 @@ def execute_gemini_enrichment(
     fhrsids: list[str] | None = None,
     *,
     batch_size: int = GEMINI_ENRICHMENT_BATCH_SIZE,
+    max_concurrency: int = GEMINI_ENRICHMENT_MAX_CONCURRENCY,
     query_timeout: float | None = GEMINI_BQ_TIMEOUT_SECONDS,
     progress_callback: Callable[[str], None] | None = None,
     client: bigquery.Client | None = None,
 ) -> bool:
-    """Orchestrate Gemini enrichment in bounded batches with timeout bisection."""
+    """Orchestrate Gemini enrichment in bounded batches with timeout bisection.
+
+    When ``max_concurrency > 1`` and multiple batches exist, temp-table
+    creation and ``AI.GENERATE`` run concurrently across worker threads while
+    ``SCRIPT_MERGE_INSIGHTS`` is serialized via a lock to avoid BigQuery DML
+    contention on ``master_table_id``.
+    """
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     effective_batch_size = max(1, int(batch_size))
+    effective_concurrency = max(1, int(max_concurrency))
 
-    if fhrsids is None:
-        if progress_callback:
-            progress_callback("✨ Resolving recent unprofiled restaurants for Gemini enrichment...")
-        target_fhrsids = _resolve_recent_fhrsids(
-            bq_client,
-            project_id,
-            dataset_id,
-            master_table_id,
-            days_recent,
-            excluded_locations,
-            query_timeout,
-        )
-    else:
-        target_fhrsids = [str(f).strip() for f in fhrsids if f is not None and str(f).strip()]
-
+    target_fhrsids = _resolve_target_fhrsids(
+        bq_client,
+        project_id,
+        dataset_id,
+        master_table_id,
+        days_recent,
+        excluded_locations,
+        fhrsids,
+        query_timeout,
+        progress_callback,
+    )
     if not target_fhrsids:
         return True
 
@@ -498,19 +578,26 @@ def execute_gemini_enrichment(
 
     total_merged = 0
     tracked_dml_counts = False
+    completed_batches = 0
     failed_fhrsids: list[str] = []
-    retried_singles: set[str] = set()
     total_target = len(target_fhrsids)
+    state_lock = threading.Lock()
+    merge_lock = threading.Lock() if (effective_concurrency > 1 and len(batches) > 1) else None
 
-    for batch_idx, batch_ids in enumerate(batches, start=1):
+    def _emit_progress(msg: str) -> None:
+        if progress_callback:
+            with state_lock:
+                progress_callback(msg)
+
+    def _run_indexed_batch(batch_idx: int, batch_ids: list[str]) -> None:
+        nonlocal total_merged, tracked_dml_counts, completed_batches
         batch_start_ts = time.monotonic()
         start_row = (batch_idx - 1) * effective_batch_size + 1
         end_row = start_row + len(batch_ids) - 1
-        if progress_callback:
-            progress_callback(
-                f"✨ Regenerating Gemini profiles: batch {batch_idx}/{len(batches)} "
-                f"({len(batch_ids)} restaurant(s), rows {start_row}–{end_row} of {total_target})..."  # noqa: RUF001
-            )
+        _emit_progress(
+            f"✨ Regenerating Gemini profiles: batch {batch_idx}/{len(batches)} "
+            f"({len(batch_ids)} restaurant(s), rows {start_row}–{end_row} of {total_target})..."  # noqa: RUF001
+        )
         merged_in_batch, batch_tracked, batch_failed = _run_gemini_batch_with_recovery(
             bq_client,
             project_id,
@@ -520,47 +607,40 @@ def execute_gemini_enrichment(
             model_endpoint,
             batch_ids,
             query_timeout,
-            retried_singles,
-            progress_callback,
+            set(),
+            _emit_progress if progress_callback else None,
+            merge_lock=merge_lock,
         )
-        total_merged += merged_in_batch
-        if batch_tracked:
-            tracked_dml_counts = True
-        failed_fhrsids.extend(batch_failed)
         batch_elapsed = time.monotonic() - batch_start_ts
-        if progress_callback and not batch_failed:
+        with state_lock:
+            total_merged += merged_in_batch
+            tracked_dml_counts = tracked_dml_counts or batch_tracked
+            completed_batches += 1
+            failed_fhrsids.extend(batch_failed)
             done_count = (
                 total_merged
                 if tracked_dml_counts
-                else min(total_target, batch_idx * effective_batch_size)
+                else min(total_target, completed_batches * effective_batch_size)
             )
-            progress_callback(
-                f"✅ Gemini batch {batch_idx}/{len(batches)} merged: "
-                f"{merged_in_batch} row(s) updated in {batch_elapsed:.1f}s "
-                f"({done_count}/{total_target} complete)"
-            )
+            if progress_callback and not batch_failed:
+                progress_callback(
+                    f"✅ Gemini batch {batch_idx}/{len(batches)} merged: "
+                    f"{merged_in_batch} row(s) updated in {batch_elapsed:.1f}s "
+                    f"({done_count}/{total_target} complete)"
+                )
 
-    allowed_failures = max_allowed_enrichment_failures(total_target)
-    if len(failed_fhrsids) > allowed_failures:
-        logger.error(
-            "Gemini enrichment failed for %d/%d rows (allowed <= %d): %s",
-            len(failed_fhrsids),
-            total_target,
-            allowed_failures,
-            failed_fhrsids[:20],
-        )
-        return False
+    if effective_concurrency == 1 or len(batches) == 1:
+        for batch_idx, batch_ids in enumerate(batches, start=1):
+            _run_indexed_batch(batch_idx, batch_ids)
+    else:
+        with ThreadPoolExecutor(max_workers=min(effective_concurrency, len(batches))) as pool:
+            futures = [
+                pool.submit(_run_indexed_batch, batch_idx, batch_ids)
+                for batch_idx, batch_ids in enumerate(batches, start=1)
+            ]
+            for fut in as_completed(futures):
+                fut.result()
 
-    if tracked_dml_counts:
-        shortfall = total_target - total_merged
-        if shortfall > allowed_failures:
-            logger.error(
-                "Gemini enrichment merged only %d/%d profiles (%d failed/NULL, allowed <= %d).",
-                total_merged,
-                total_target,
-                shortfall,
-                allowed_failures,
-            )
-            return False
-
-    return True
+    return _passes_enrichment_tolerance(
+        total_target, total_merged, tracked_dml_counts, failed_fhrsids
+    )

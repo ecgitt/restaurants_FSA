@@ -57,7 +57,6 @@ ENGINEERED_FEATURE_ALIASES: tuple[str, ...] = (
     'log_maps_reviews',
     'branch_count_in_fsa',
     'enclave_vs_hype_ratio',
-    'dine_in_table_service_score',
     'is_awaiting_inspection',
 )
 
@@ -186,7 +185,6 @@ def feature_select_list(master: str = 'm', demo: str = 'd', branch: str = 'b',
         f"{_INDENT}LOG10(GREATEST(COALESCE(SAFE_CAST({master}.maps_reviews AS FLOAT64), 0.0), 0.0) + 1.0) AS log_maps_reviews",
         f"{_INDENT}COALESCE({branch}.branch_count_in_fsa, 1) AS branch_count_in_fsa",
         f"{_INDENT}SAFE_DIVIDE(CAST(COALESCE({master}.pillar_community_score, 5) AS FLOAT64), LOG10(GREATEST(COALESCE(SAFE_CAST({master}.maps_reviews AS FLOAT64), 0.0), 0.0) + 10.0)) AS enclave_vs_hype_ratio",
-        f"{_INDENT}(COALESCE(SAFE_CAST({master}.pillar_dining_pace AS FLOAT64), 3.0) * IF(COALESCE({master}.pillar_is_sit_down, FALSE), 1.0, 0.0)) AS dine_in_table_service_score",
         f"{_INDENT}COALESCE({master}.ratingvalue = 'AwaitingInspection', FALSE) AS is_awaiting_inspection",
     ])
     profile_ref = f"{master}.{PROFILE_COLUMN}"

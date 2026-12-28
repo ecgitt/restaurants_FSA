@@ -373,7 +373,7 @@ def render_pareto_html(
     template_path: Path = TEMPLATE_PATH,
 ) -> str:
     day_label, day_short = DAY_CANONICAL[day_idx]
-    slider_max = max(14, int(max_dist))
+    slider_max = max(20, int(max_dist))
     html = template_path.read_text(encoding="utf-8")
     replacements = {
         "__DAY_LABEL__": day_label,
@@ -421,6 +421,7 @@ def _load_active_candidates(args: argparse.Namespace) -> list[dict[str, Any]]:
       maps_rating, maps_reviews, price_level, business_status,
       pillar_is_sit_down, pillar_establishment_type,
       pillar_geo_region, pillar_geo_specificity, pillar_community_score,
+      pillar_dining_pace,
       maps_url, website_url,
       LEFT(summary_reasoning, 260) AS summary,
       latitude, longitude,
@@ -479,6 +480,7 @@ def _load_active_candidates(args: argparse.Namespace) -> list[dict[str, Any]]:
             "maps_rating": round(safe_float(r.get("maps_rating")), 1) if safe_float(r.get("maps_rating")) is not None else None,
             "maps_reviews": safe_int(r.get("maps_reviews"), 0),
             "cuisine": clean_cuisine(safe_str(r.get("pillar_geo_region"))),
+            "dining_pace": safe_int(r.get("pillar_dining_pace"), 0) or None,
             "maps_url": mu,
             "website_url": safe_str(r.get("website_url")),
             "summary": safe_str(r.get("summary")).replace("&", "and"),
@@ -570,25 +572,23 @@ def _partition_pareto_arrays(records: list[dict[str, Any]]) -> tuple[list[list[A
     rich_arrays: list[list[Any]] = []
     bg_arrays: list[list[Any]] = []
     for r in records:
-        if r["day_open"] or (r["voi"] > 0 and (r["voi"] >= 58.0 or r["pred"] >= 4.20 or r["pareto_all_layer"] > 0)):
-            rich_arrays.append([
-                r["display_name"],
-                r["area"],
-                r["dist_km"],
-                r["pred"],
-                r["tree_pred"],
-                r["lin_pred"],
-                r["voi"],
-                r["match_score"],
-                r["maps_rating"],
-                r["maps_reviews"],
-                r["cuisine"],
-                1 if r["day_open"] else 0,
-                r["day_hours_fmt"],
-                extract_cid(r["maps_url"]),
-            ])
-        else:
-            bg_arrays.append([r["pred"], r["voi"], r["dist_km"], r["maps_rating"]])
+        rich_arrays.append([
+            r["display_name"],
+            r["area"],
+            r["dist_km"],
+            r["pred"],
+            r["tree_pred"],
+            r["lin_pred"],
+            r["voi"],
+            r["match_score"],
+            r["maps_rating"],
+            r["maps_reviews"],
+            r["cuisine"],
+            1 if r["day_open"] else 0,
+            r["day_hours_fmt"],
+            extract_cid(r["maps_url"]),
+            r.get("dining_pace"),
+        ])
     return rich_arrays, bg_arrays, len(day_open_idx)
 
 

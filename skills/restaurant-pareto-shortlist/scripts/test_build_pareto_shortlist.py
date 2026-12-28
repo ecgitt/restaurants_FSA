@@ -76,8 +76,8 @@ def test_safe_coercions_handle_pandas_na_and_nan():
 
 def test_render_pareto_html_validates_js_and_theme_constraints():
     rich = [
-        ["Sanxia Renjia", "Bromley", 10.0, 4.30, 3.74, 4.87, 94.0, 81, 4.4, 579, "Three Gorges", 1, "12:00–22:00", "16226555085967541762"],  # noqa: RUF001
-        ["Adchaya Restaurant", "Colliers Wood", 4.7, 4.20, 3.81, 4.59, 71.6, 91, 4.4, 155, "Jaffna Tamil", 1, "11:00–22:00", "2565676612758739787"],  # noqa: RUF001
+        ["Sanxia Renjia", "Bromley", 10.0, 4.30, 3.74, 4.87, 94.0, 81, 4.4, 579, "Three Gorges", 1, "12:00–22:00", "16226555085967541762", 4],  # noqa: RUF001
+        ["Adchaya Restaurant", "Colliers Wood", 4.7, 4.20, 3.81, 4.59, 71.6, 91, 4.4, 155, "Jaffna Tamil", 1, "11:00–22:00", "2565676612758739787", 2],  # noqa: RUF001
     ]
     bg = [[3.35, 0.0, 4.0, 4.8]]
     html = MOD.render_pareto_html(rich, bg, day_idx=5, min_pred=3.0, max_dist=14)
@@ -85,9 +85,39 @@ def test_render_pareto_html_validates_js_and_theme_constraints():
     assert '"Fri"' in html
     assert "__RICH_JSON__" not in html
     assert "__BG_JSON__" not in html
+    for required in ('id="pred-slider"', 'id="pred-input"', 'id="table-body"', 'id="search-input"', 'data-pace="3"'):
+        assert required in html
     for forbidden in ("h-screen", "100vh", ":root", "bg-slate-", "text-white", "--vscode-"):
         assert forbidden not in html
     MOD.validate_html_js(html)
+
+
+def test_partition_pareto_arrays_keeps_all_active_venues_rich():
+    records = [
+        {
+            "display_name": "High Open", "area": "Croydon", "dist_km": 6.6,
+            "pred": 4.67, "tree_pred": 4.23, "lin_pred": 5.11, "voi": 87.6,
+            "match_score": 84, "maps_rating": 4.8, "maps_reviews": 520,
+            "cuisine": "Kerala", "dining_pace": 4, "day_fit": "open_window", "day_hours_raw": "12:30 - 10:30 PM",
+            "maps_url": "https://maps.google.com/?cid=17089474190260577852",
+        },
+        {
+            "display_name": "Lower Unchecked", "area": "Brixton", "dist_km": 4.2,
+            "pred": 3.45, "tree_pred": 3.40, "lin_pred": 3.50, "voi": 0.0,
+            "match_score": 62, "maps_rating": 4.6, "maps_reviews": 180,
+            "cuisine": "Peruvian", "dining_pace": None, "day_fit": "unknown", "day_hours_raw": "Unverified",
+            "maps_url": "https://maps.google.com/?cid=12345",
+        },
+    ]
+    rich, bg, day_open_count = MOD._partition_pareto_arrays(records)
+    assert len(rich) == 2
+    assert bg == []
+    assert day_open_count == 1
+    assert rich[0][14] == 4
+    assert rich[1][0] == "Lower Unchecked"
+    assert rich[1][11] == 0
+    assert rich[1][12] == "Unverified"
+    assert rich[1][14] is None
 
 
 def test_parse_hhmm_validation():

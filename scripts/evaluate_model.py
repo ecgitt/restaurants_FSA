@@ -371,7 +371,7 @@ def _dry_run_statement(client: bigquery.Client, name: str, sql: str, writes: boo
 
 def _execute_eval_statement(client: bigquery.Client, name: str, sql: str) -> Any:
     try:
-        rows = [dict(r) for r in wait_for_job(client.query(sql), timeout=300.0)]
+        rows = [dict(r) for r in wait_for_job(client.query(sql), timeout=900.0)]
         logger.info("[%s] %s", name, rows[0] if rows else "done")
         return rows
     except Exception as e:
