@@ -17,7 +17,7 @@ from google.cloud import bigquery
 from app.core.bq_client import make_bq_client, wait_for_job
 from app.core.pillar_schema import PILLAR_FIELDS
 from app.services.fsa_ingest import extract_fsa_coordinates
-from app.services.gemini_enrichment import GEMINI_BQ_TIMEOUT_SECONDS, TEMP_TABLE_OPTIONS
+from app.services.gemini_enrichment import GEMINI_BQ_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -450,83 +450,6 @@ def build_candidates_query(
     FROM `{bq_path}`
     {where_clause}
     ORDER BY businessname, postcode, first_seen, fhrsid
-    """  # noqa: S608
-
-
-def _probe_structs_sql(valid: Sequence[dict[str, Any]], today_str: str) -> str:
-    structs: list[str] = []
-    for p in valid:
-        structs.append(
-            "STRUCT("
-            f"{_sql_literal(str(p['fhrsid']))} AS fhrsid, "
-            f"CAST({_sql_literal(p.get('status_code'))} AS INT64) AS status_code, "
-            f"{_sql_literal(p.get('fsa_status'))} AS fsa_status, "
-            f"CAST({_sql_literal(p.get('businessname'))} AS STRING) AS businessname, "
-            f"CAST({_sql_literal(p.get('addressline1'))} AS STRING) AS addressline1, "
-            f"CAST({_sql_literal(p.get('addressline2'))} AS STRING) AS addressline2, "
-            f"CAST({_sql_literal(p.get('addressline3'))} AS STRING) AS addressline3, "
-            f"CAST({_sql_literal(p.get('postcode'))} AS STRING) AS postcode, "
-            f"CAST({_sql_literal(p.get('ratingvalue'))} AS STRING) AS ratingvalue, "
-            f"CAST({_sql_literal(p.get('newratingpending'))} AS BOOL) AS newratingpending, "
-            f"CAST({_sql_literal(p.get('latitude'))} AS FLOAT64) AS latitude, "
-            f"CAST({_sql_literal(p.get('longitude'))} AS FLOAT64) AS longitude, "
-            f"DATE('{today_str}') AS checked_at"
-            ")"
-        )
-    return ",\n      ".join(structs)
-
-
-def build_staging_table_sql(
-    staging_path: str,
-    probe_results: Sequence[dict[str, Any]],
-    today_str: str,
-) -> str:
-    """Build SQL to materialize a 1-day-expiring ``fsa_liveness_check`` staging table."""
-    valid = [p for p in probe_results if p.get("fsa_status") in ("active", "delisted")]
-    if not valid:
-        return f"""
-        CREATE OR REPLACE TABLE `{staging_path}`
-        {TEMP_TABLE_OPTIONS} AS
-        SELECT
-          CAST(NULL AS STRING) AS fhrsid,
-          CAST(NULL AS INT64) AS status_code,
-          CAST(NULL AS STRING) AS fsa_status,
-          CAST(NULL AS STRING) AS businessname,
-          CAST(NULL AS STRING) AS addressline1,
-          CAST(NULL AS STRING) AS addressline2,
-          CAST(NULL AS STRING) AS addressline3,
-          CAST(NULL AS STRING) AS postcode,
-          CAST(NULL AS STRING) AS ratingvalue,
-          CAST(NULL AS BOOL) AS newratingpending,
-          CAST(NULL AS FLOAT64) AS latitude,
-          CAST(NULL AS FLOAT64) AS longitude,
-          DATE('{today_str}') AS checked_at
-        FROM (SELECT 1) WHERE FALSE
-        """  # noqa: S608
-
-    unnest_body = _probe_structs_sql(valid, today_str)
-    return f"""
-    CREATE OR REPLACE TABLE `{staging_path}`
-    {TEMP_TABLE_OPTIONS} AS
-    SELECT * FROM UNNEST([
-      {unnest_body}
-    ])
-    """  # noqa: S608
-
-
-def build_staging_insert_sql(
-    staging_path: str,
-    probe_results: Sequence[dict[str, Any]],
-    today_str: str,
-) -> str:
-    """Build ``INSERT INTO`` SQL for subsequent staging chunks."""
-    valid = [p for p in probe_results if p.get("fsa_status") in ("active", "delisted")]
-    unnest_body = _probe_structs_sql(valid, today_str)
-    return f"""
-    INSERT INTO `{staging_path}`
-    SELECT * FROM UNNEST([
-      {unnest_body}
-    ])
     """  # noqa: S608
 
 

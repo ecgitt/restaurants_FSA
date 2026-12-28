@@ -5,26 +5,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from app.services.fsa_liveness import (  # noqa: F401
-    CARRY_OVER_NULL_ONLY_COLUMNS,
-    DEFAULT_BQ_PATH,
-    FSA_ESTABLISHMENT_URL,
-    FSA_HEADERS,
-    MAX_SUPERSESSION_DISTANCE_M,
-    STAGING_TABLE_NAME,
-    build_candidates_query,
-    build_carry_over_sql,
-    build_link_superseded_sql,
-    build_liveness_merge_sql,
-    build_staging_insert_sql,
-    build_staging_table_sql,
-    haversine_meters,
-    print_reconciliation_report,
-    probe_establishment,
-    probe_establishments,
-    reconcile_fsa_liveness,
-    reconcile_in_memory,
-)
+from app.services.fsa_liveness import DEFAULT_BQ_PATH, reconcile_fsa_liveness
 
 
 def main(argv: Sequence[str] | None = None) -> int:

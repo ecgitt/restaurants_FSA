@@ -435,7 +435,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
 class TestPlausibleConflictScore(unittest.TestCase):
 
     def test_high_disagreement_sit_down_scores_higher_than_aligned_sit_down(self):
-        from app.core.data_processing import compute_plausible_conflict_score
+        from app.core.priority_scoring import compute_active_learning_voi_scores
 
         df = pd.DataFrame([
             {
@@ -457,14 +457,13 @@ class TestPlausibleConflictScore(unittest.TestCase):
                 'pillar_establishment_type': 'RESTAURANT_DINING',
             },
         ])
-        scores = compute_plausible_conflict_score(df)
+        scores, _ = compute_active_learning_voi_scores(df)
         self.assertGreater(scores.iloc[0], scores.iloc[1])
         self.assertGreater(scores.iloc[0], 40.0)
 
     def test_non_sit_down_and_non_restaurant_dining_are_zeroed(self):
-        from app.core.data_processing import (
+        from app.core.priority_scoring import (
             compute_active_learning_voi_scores,
-            compute_plausible_conflict_score,
         )
 
         df = pd.DataFrame([
@@ -503,14 +502,14 @@ class TestPlausibleConflictScore(unittest.TestCase):
                 'pillar_establishment_type': 'RESTAURANT_DINING',
             },
         ])
-        scores = compute_plausible_conflict_score(df)
+        scores, _ = compute_active_learning_voi_scores(df)
         self.assertEqual(list(scores), [0.0, 0.0, 0.0, 0.0])
         desk_voi, visit_voi = compute_active_learning_voi_scores(df)
         self.assertEqual(list(desk_voi), [0.0, 0.0, 0.0, 0.0])
         self.assertEqual(list(visit_voi), [0.0, 0.0, 0.0, 0.0])
 
     def test_active_learning_voi_scores_qbc_disagreement_and_zero_distance_decay(self):
-        from app.core.data_processing import (
+        from app.core.priority_scoring import (
             calculate_restaurant_priority,
             compute_active_learning_voi_scores,
         )

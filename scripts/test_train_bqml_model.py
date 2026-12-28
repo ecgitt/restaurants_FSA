@@ -3,7 +3,7 @@
 The training run is the third place that decides "does this row need a Maps
 lookup?", and it has always made that decision with its own hand-copied
 predicate. These pin it to the same rule as `ml_prediction.py` and
-`enrich_maps_data.py`, because a row is either enriched or it is not and three
+`maps_enrichment.py`, because a row is either enriched or it is not and three
 functions disagreeing about it is how money gets spent twice.
 
 Every test that exercises the pre-flight passes `dry_run=False`, and that is

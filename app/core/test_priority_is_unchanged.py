@@ -22,7 +22,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from app.core.data_processing import (
+from app.core.priority_scoring import (
     _per_distinct_value,
     _round_like_python,
     calculate_restaurant_priority,

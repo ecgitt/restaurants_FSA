@@ -15,22 +15,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_PAGES = 50
 
 
-def parse_coordinates(coordinate_pairs_str: str) -> tuple[list[tuple[float, float]], list[str]]:
-    """Parse newline-separated coordinate pairs ``(lon, lat)``."""
-    valid_coords: list[tuple[float, float]] = []
-    errors: list[str] = []
-    for i, line in enumerate(coordinate_pairs_str.strip().split("\n")):
-        cleaned = line.strip()
-        if not cleaned:
-            continue
-        try:
-            lon, lat = cleaned.split(",")
-            valid_coords.append((float(lon.strip()), float(lat.strip())))
-        except ValueError:
-            errors.append(f"Error parsing coordinate line {i + 1}: '{cleaned}'.")
-    return valid_coords, errors
-
-
 def fetch_data_for_all_coordinates(
     valid_coords: list[tuple[float, float]], max_results: int, max_pages: int = DEFAULT_MAX_PAGES
 ) -> list[dict[str, Any]]:

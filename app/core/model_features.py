@@ -3,7 +3,7 @@
 Two places build this list: the `CREATE MODEL ... AS SELECT` in
 `scripts/train_bqml_model.py` and the `ML.PREDICT` subquery in
 `app/services/ml_prediction.py`. Until now they were hand-copied twenty-line
-blocks, and CLAUDE.md carried a standing warning that editing one without the
+blocks, with a standing warning in the docs that editing one without the
 other makes predictions "silently skew". Both now call `feature_select_list()`,
 and `app/core/test_model_features.py` fails if the strings ever differ.
 

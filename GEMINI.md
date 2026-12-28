@@ -13,7 +13,9 @@ All GCP operations target **`filipegracio-ai-learning`** (`filipegracio_fsa_rest
    - `app/core/bq_client.py`: Domain-isolated BigQuery client (`make_bq_client`, `wait_for_job`, `validate_bq_identifier`).
    - `app/core/pillar_schema.py` & `app/core/model_features.py`: Single source of truth for the 6 evaluation pillars and structural train/serve feature parity.
    - `app/core/profile_freshness.py` & `app/core/priority_scoring.py`: Shared freshness/staleness predicate (`180d` Gemini, `60d` Maps, 5% tolerance gate) and priority / Active Learning VoI scoring.
-   - `app/services/ml_prediction.py` & `app/services/bq_utils.py`: Hybrid Ensemble `ML.PREDICT` (Boosted Tree + Companion Linear), adaptive Gemini batch timeout bisection, diagnostics, and validated review writes.
+   - `app/services/ml_prediction.py` and `app/services/bqml_training.py`: Hybrid Ensemble `ML.PREDICT` (Boosted Tree + Companion Linear) scoring and training.
+   - `app/services/gemini_enrichment.py`, `maps_enrichment.py`, and `postcode_enrichment.py`: Profile, Google Places, and demographics lookups (Gemini batches bisect on timeout).
+   - `app/services/review_store.py` and `diagnostics.py`: Validated rating and triage writes, and the `status` report.
 
 ## Setup, commands, and testing
 All Python tooling lives in `.venv` managed by `uv`:
@@ -24,7 +26,7 @@ uv sync
 # Offline unit & regression suite (run by Cloud Build)
 .venv/bin/pytest -q
 
-# Operator CLI quick checks (read-only)
+# Operator CLI quick checks (never change restaurant data; `status` may refresh two model-report tables)
 .venv/bin/python scripts/restaurant_cli.py status
 .venv/bin/python scripts/restaurant_cli.py score --limit 5 --dry-run
 

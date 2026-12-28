@@ -3,7 +3,7 @@ import math
 
 import pandas as pd
 
-from app.core.data_processing import (
+from app.core.priority_scoring import (
     LONDON_OUTCODE_CENTROIDS,
     UNKNOWN_LOCATION_PROXIMITY_SCORE,
     UNKNOWN_OUTCODE,

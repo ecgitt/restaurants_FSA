@@ -348,12 +348,6 @@ def compute_active_learning_voi_scores(df: pd.DataFrame) -> tuple[pd.Series, pd.
     )
 
 
-def compute_plausible_conflict_score(df: pd.DataFrame) -> pd.Series:
-    """Backward-compatible wrapper returning ``desk_voi_score`` (0-100)."""
-    desk_voi, _ = compute_active_learning_voi_scores(df)
-    return desk_voi
-
-
 @overload
 def calculate_restaurant_priority(
     df: None,

@@ -1,7 +1,7 @@
 """Tests for the one definition of the model's feature set (D3).
 
 The training `SELECT` and the `ML.PREDICT` subquery were hand-copied 20-line
-blocks. Nothing checked they matched, and CLAUDE.md warns that editing one
+blocks. Nothing checked they matched, and the docs warned that editing one
 without the other makes predictions "silently skew". These tests are the check
 that was missing.
 """
@@ -223,7 +223,7 @@ class TestFormatTemplateEscaping(unittest.TestCase):
 
 
 class TestTrainServeParity(unittest.TestCase):
-    """The test CLAUDE.md says does not exist."""
+    """Training and prediction must select byte-identical features."""
 
     def test_training_and_prediction_select_the_same_features(self):
         from app.services.bqml_training import build_training_select

@@ -20,7 +20,7 @@ Thin wrapper around [restaurant_cli.py](file:///usr/local/google/home/filipegrac
 ## Common commands
 
 ```bash
-# 1. Pipeline health, model metrics, and backlog counts (read-only)
+# 1. Pipeline health, model metrics, and backlog counts (may refresh two model-report tables)
 .venv/bin/python scripts/restaurant_cli.py status
 
 # 2. Preview cost before scoring new Monday arrivals or missing rows (read-only)

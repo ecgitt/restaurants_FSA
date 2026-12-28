@@ -167,8 +167,8 @@ def sql_json_object_regex(for_format_template: bool = False) -> str:
     """The unwrap regex as a BigQuery literal.
 
     `for_format_template` doubles the braces for SQL that is later passed
-    through `str.format()`, which is how `scripts/bq_scripts.py` and the
-    training query are built. Getting this wrong yields a regex that matches
+    through `str.format()`, which is how the templates in
+    `app/services/gemini_enrichment.py` are built. Getting this wrong yields a regex that matches
     nothing and a column of silent NULLs.
     """
     if for_format_template:
@@ -200,7 +200,7 @@ def sql_select_list(column_ref: str = 'm.gemini_insights_structured',
     )
 
 
-# The conformance query lives here rather than in `scripts/bq_scripts.py` with
+# The conformance query lives here rather than in `gemini_enrichment.py` with
 # the other SQL because it is generated from PILLAR_FIELDS. A hand-written copy
 # in the templates file would be one more thing that can drift from the schema,
 # which is the class of bug this module exists to end.

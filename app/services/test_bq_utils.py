@@ -11,9 +11,9 @@ from app.services.bq_ingest import (
     _normalize_column_name,
     append_to_bigquery,
     load_fhrsids_from_bq,
+    load_filtered_data_from_bq,
     write_to_bigquery,
 )
-from app.services.bq_utils import load_filtered_data_from_bq
 
 NEW_BQ_SCHEMA = [
     bigquery.SchemaField(_normalize_column_name('fhrsid'), 'STRING', mode='NULLABLE'),
@@ -371,7 +371,7 @@ class TestBqUtilsGeminiSelection(unittest.TestCase):
 
         # Execute with fhrsids
         # Need to import execute_gemini_enrichment locally or ensure it is available in module scope
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         execute_gemini_enrichment(
             project_id=project_id,
@@ -394,7 +394,7 @@ class TestBqUtilsGeminiSelection(unittest.TestCase):
         mock_job = MagicMock()
         mock_client.query.return_value = mock_job
 
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         execute_gemini_enrichment(
             project_id='test-proj',
@@ -419,7 +419,7 @@ class TestTheDefaultFilterAsksWhetherItIsARestaurant(unittest.TestCase):
     """
 
     def _filter(self, mock_client_cls, **kwargs):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
         mock_client = mock_client_cls.return_value
         execute_gemini_enrichment(
             project_id='test-proj', dataset_id='test-ds', master_table_id='master', **kwargs)
@@ -461,7 +461,7 @@ class TestManualReviewIsGone(unittest.TestCase):
     """
 
     def test_the_load_schema_does_not_name_it(self):
-        from app.services.bq_utils import MASTER_BQ_SCHEMA
+        from app.services.bq_ingest import MASTER_BQ_SCHEMA
         self.assertNotIn('manual_review', [f.name for f in MASTER_BQ_SCHEMA])
 
     def test_the_ingest_does_not_carry_it(self):
@@ -470,10 +470,8 @@ class TestManualReviewIsGone(unittest.TestCase):
     def test_neither_filter_takes_a_review_status(self):
         import inspect
 
-        from app.services.bq_utils import (
-            execute_gemini_enrichment,
-            load_filtered_data_from_bq,
-        )
+        from app.services.bq_ingest import load_filtered_data_from_bq
+        from app.services.gemini_enrichment import execute_gemini_enrichment
         for fn in (execute_gemini_enrichment, load_filtered_data_from_bq):
             self.assertNotIn('review_status_filter', inspect.signature(fn).parameters, fn.__name__)
 
@@ -491,7 +489,7 @@ class TestGeminiEnrichmentTempTables(unittest.TestCase):
     """The scratch tables live in the production dataset under fixed names."""
 
     def _run(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
         mock_client = mock_client_cls.return_value
         execute_gemini_enrichment(
             project_id='test-proj', dataset_id='test-ds', master_table_id='master',
@@ -530,7 +528,7 @@ class TestGeminiEnrichmentTempTables(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_temp_tables_are_dropped_when_the_run_fails(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.result.side_effect = [None, Exception("AI.GENERATE failed")]
 
@@ -563,7 +561,7 @@ class TestInsightConformanceCheck(unittest.TestCase):
     def test_it_runs_before_the_merge_not_after(self, mock_client_cls):
         """Checking after the merge would describe the whole accumulated column
         rather than the profiles this run just paid for."""
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.result.return_value = [self._conformance_row()]
 
@@ -581,7 +579,7 @@ class TestInsightConformanceCheck(unittest.TestCase):
     def test_a_failing_check_does_not_fail_the_run(self, mock_client_cls):
         """The profiles are already paid for by this point; losing them to a
         broken diagnostic would be a worse bug than the one it detects."""
-        from app.services.bq_utils import log_insight_conformance
+        from app.services.gemini_enrichment import log_insight_conformance
         mock_client = mock_client_cls.return_value
         mock_client.query.side_effect = Exception("conformance query exploded")
 
@@ -589,7 +587,7 @@ class TestInsightConformanceCheck(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_missing_paths_are_logged_as_a_warning(self, mock_client_cls):
-        from app.services.bq_utils import log_insight_conformance
+        from app.services.gemini_enrichment import log_insight_conformance
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.result.return_value = [
             self._conformance_row(missing_pillar_value_rating=3, unparseable=1)
@@ -605,7 +603,7 @@ class TestInsightConformanceCheck(unittest.TestCase):
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_a_clean_run_does_not_warn(self, mock_client_cls):
         """A check that cries wolf on every run stops being read."""
-        from app.services.bq_utils import log_insight_conformance
+        from app.services.gemini_enrichment import log_insight_conformance
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.result.return_value = [self._conformance_row()]
 
@@ -616,7 +614,7 @@ class TestInsightConformanceCheck(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_the_check_reads_the_scratch_table_not_the_master(self, mock_client_cls):
-        from app.services.bq_utils import log_insight_conformance
+        from app.services.gemini_enrichment import log_insight_conformance
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.result.return_value = [self._conformance_row()]
 
@@ -633,7 +631,7 @@ class TestBulkUpdateTempTableCleanup(unittest.TestCase):
     @patch('app.services.review_store.write_to_bigquery', return_value=True)
     def test_temp_table_is_dropped_when_the_merge_fails(self, mock_write, mock_client_cls):
         """The delete sat after the MERGE inside the try, so a failed MERGE leaked it."""
-        from app.services.bq_utils import bulk_update_reviews
+        from app.services.review_store import bulk_update_reviews
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.result.side_effect = Exception("merge failed")
 
@@ -713,7 +711,7 @@ class TestBulkUpdateReviews(unittest.TestCase):
     @patch('app.services.review_store.bigquery.Client')
     @patch('app.services.review_store.write_to_bigquery')
     def test_bulk_update_reviews_logic(self, mock_write, mock_client_cls):
-        from app.services.bq_utils import bulk_update_reviews
+        from app.services.review_store import bulk_update_reviews
         # Setup mocks
         mock_client = mock_client_cls.return_value
         mock_query_job = MagicMock()
@@ -755,7 +753,7 @@ class TestBulkUpdateReviews(unittest.TestCase):
     @patch('app.services.review_store.bigquery.Client')
     @patch('app.services.review_store.write_to_bigquery')
     def test_bulk_update_reviews_logic_with_user_rating(self, mock_write, mock_client_cls):
-        from app.services.bq_utils import bulk_update_reviews
+        from app.services.review_store import bulk_update_reviews
         mock_client = mock_client_cls.return_value
         mock_query_job = MagicMock()
         mock_client.query.return_value = mock_query_job
@@ -792,7 +790,7 @@ class TestBulkUpdateReviews(unittest.TestCase):
 
     @patch('app.services.review_store.write_to_bigquery')
     def test_bulk_update_reviews_rejects_invalid_ratings_and_missing_source(self, mock_write):
-        from app.services.bq_utils import bulk_update_reviews
+        from app.services.review_store import bulk_update_reviews
 
         for bad_df in [
             pd.DataFrame({'fhrsid': ['1'], 'user_rating': [0], 'rating_source': ['desk']}),
@@ -811,7 +809,7 @@ class TestBulkUpdateReviews(unittest.TestCase):
     @patch('app.services.review_store.bigquery.Client')
     @patch('app.services.review_store.write_to_bigquery', return_value=True)
     def test_bulk_update_reviews_preserves_explicit_in_scope_false_when_rating(self, mock_write, mock_client_cls):
-        from app.services.bq_utils import bulk_update_reviews
+        from app.services.review_store import bulk_update_reviews
 
         mock_client = mock_client_cls.return_value
         mock_client.query.return_value.num_dml_affected_rows = 1
@@ -840,12 +838,12 @@ class TestTheV1TextColumnIsGone(unittest.TestCase):
     """
 
     def test_the_load_schema_does_not_name_it(self):
-        from app.services.bq_utils import MASTER_BQ_SCHEMA
+        from app.services.bq_ingest import MASTER_BQ_SCHEMA
         self.assertNotIn('gemini_insights', [f.name for f in MASTER_BQ_SCHEMA])
 
     def test_the_structured_column_is_untouched(self):
         """`gemini_insights_structured` is the V2 audit trail and stays."""
-        from app.services.bq_utils import MASTER_BQ_SCHEMA
+        from app.services.bq_ingest import MASTER_BQ_SCHEMA
         self.assertIn('gemini_insights_structured', [f.name for f in MASTER_BQ_SCHEMA])
 
     def test_the_ingest_does_not_carry_it(self):
@@ -863,7 +861,7 @@ class TestTheV1TextColumnIsGone(unittest.TestCase):
         """
         import inspect
 
-        from app.services.bq_utils import load_filtered_data_from_bq
+        from app.services.bq_ingest import load_filtered_data_from_bq
         self.assertNotIn('gemini_insights_status',
                          inspect.signature(load_filtered_data_from_bq).parameters)
 
@@ -891,7 +889,7 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
 
     @patch('app.services.bq_ingest.bigquery.Client')
     def test_a_failed_filtered_load_raises(self, mock_client):
-        from app.services.bq_utils import (
+        from app.services.bq_ingest import (
             BigQueryExecutionError,
             load_filtered_data_from_bq,
         )
@@ -904,7 +902,7 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
     def test_a_load_that_matched_nothing_still_returns_empty(self, mock_client):
         """The converse, and the reason this is a behaviour change rather than
         a blanket `raise`. Nothing matching the filters is a normal answer."""
-        from app.services.bq_utils import load_filtered_data_from_bq
+        from app.services.bq_ingest import load_filtered_data_from_bq
         client = MagicMock()
         client.query.return_value.result.return_value = []
         mock_client.return_value = client
@@ -916,7 +914,7 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
         """The UI prints this string. "Error loading data:" on its own sends
         someone to the logs; naming the table and quoting BigQuery's own
         complaint is the difference between a wrong filter and a dead token."""
-        from app.services.bq_utils import (
+        from app.services.bq_ingest import (
             BigQueryExecutionError,
             load_filtered_data_from_bq,
         )
@@ -933,7 +931,7 @@ class TestAFailedReadIsNotAnEmptyResult(unittest.TestCase):
         """`raise ... from e` keeps the traceback. Without it the BigQuery
         stack -- the part that says which credential and which scope -- is
         replaced by ours."""
-        from app.services.bq_utils import (
+        from app.services.bq_ingest import (
             BigQueryExecutionError,
             load_filtered_data_from_bq,
         )
@@ -949,7 +947,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_large_fhrsids_list_is_chunked_into_bounded_batches_with_progress(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
         mock_job = MagicMock()
@@ -978,7 +976,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_stalled_gemini_query_times_out_and_cancels_bigquery_job(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
         recents_job_1 = MagicMock()
@@ -1010,7 +1008,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_timeout_bisects_batch_and_retries_single_row_once(self, mock_client_cls):
         """A timed-out 4-row batch splits 4 -> 2 + 2 -> (2 succeeds) and (1 fails twice + 1 succeeds)."""
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
 
@@ -1062,7 +1060,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_failed_batch_continues_and_respects_5_percent_gate(self, mock_client_cls):
         """An unrecoverable single-row timeout does not abort remaining batches; 1/20 passes while 2/20 fails."""
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         def run_case(fail_count):
             mock_client = mock_client_cls.return_value
@@ -1098,7 +1096,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_merge_shortfall_exceeding_5_percent_returns_false(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
         recents_job = MagicMock()
@@ -1121,7 +1119,7 @@ class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_merge_shortfall_within_5_percent_tolerance_returns_true(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
         recents_job = MagicMock()
@@ -1149,7 +1147,7 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     def test_ensure_model_feature_importance_skips_materialize_when_timestamp_matches(self, mock_client_cls):
         import datetime
 
-        from app.services.bq_utils import ensure_model_feature_importance
+        from app.services.diagnostics import ensure_model_feature_importance
 
         trained_at = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.UTC)
         cached_row = {
@@ -1183,7 +1181,7 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     def test_ensure_model_feature_importance_regenerates_when_model_trained_at_changes(self, mock_client_cls):
         import datetime
 
-        from app.services.bq_utils import ensure_model_feature_importance
+        from app.services.diagnostics import ensure_model_feature_importance
 
         old_trained = datetime.datetime(2026, 10, 3, 20, 0, 0, tzinfo=datetime.UTC)
         new_trained = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.UTC)
@@ -1220,7 +1218,7 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     ):
         import datetime
 
-        from app.services.bq_utils import fetch_system_diagnostics
+        from app.services.diagnostics import fetch_system_diagnostics
 
         trained_at = datetime.datetime(2026, 10, 4, 6, 14, 29, tzinfo=datetime.UTC)
         table_mod = datetime.datetime(2026, 10, 4, 6, 15, 0, tzinfo=datetime.UTC)
@@ -1284,7 +1282,7 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     def test_ensure_model_linear_weights_reuses_existing_table_when_timestamp_matches(self):
         import datetime
 
-        from app.services.bq_utils import ensure_model_linear_weights
+        from app.services.diagnostics import ensure_model_linear_weights
 
         trained_at = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.UTC)
         mock_client = MagicMock()
@@ -1319,7 +1317,7 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     def test_ensure_model_linear_weights_materializes_when_missing_or_stale(self):
         import datetime
 
-        from app.services.bq_utils import ensure_model_linear_weights
+        from app.services.diagnostics import ensure_model_linear_weights
 
         old_trained = datetime.datetime(2026, 10, 4, 0, 0, 0, tzinfo=datetime.UTC)
         new_trained = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.UTC)
@@ -1370,7 +1368,7 @@ class TestSystemDiagnosticsAndFeatureImportance(unittest.TestCase):
     ):
         import datetime
 
-        from app.services.bq_utils import fetch_system_diagnostics
+        from app.services.diagnostics import fetch_system_diagnostics
 
         tree_trained = datetime.datetime(2026, 10, 5, 7, 31, 41, tzinfo=datetime.UTC)
         lin_trained = datetime.datetime(2026, 10, 5, 7, 29, 44, tzinfo=datetime.UTC)
@@ -1437,7 +1435,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.fsa_liveness.bigquery.Client')
     def test_touch_seen_fhrsids_updates_last_seen_and_reactivates_delisted(self, mock_client_cls):
-        from app.services.bq_utils import touch_seen_fhrsids
+        from app.services.fsa_liveness import touch_seen_fhrsids
 
         mock_client = mock_client_cls.return_value
         job = MagicMock()
@@ -1453,7 +1451,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.fsa_liveness.bigquery.Client')
     def test_mark_fhrsids_delisted_sets_delisted_status_and_timestamp(self, mock_client_cls):
-        from app.services.bq_utils import mark_fhrsids_delisted
+        from app.services.fsa_liveness import mark_fhrsids_delisted
 
         mock_client = mock_client_cls.return_value
         job = MagicMock()
@@ -1468,7 +1466,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.fsa_liveness.bigquery.Client')
     def test_candidates_for_liveness_check_queries_unseen_active_rows_in_bbox(self, mock_client_cls):
-        from app.services.bq_utils import candidates_for_liveness_check
+        from app.services.fsa_liveness import candidates_for_liveness_check
 
         mock_client = mock_client_cls.return_value
         job = MagicMock()
@@ -1490,7 +1488,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.fsa_liveness.bigquery.Client')
     def test_touch_seen_fhrsids_refreshes_ratingvalue_when_rating_updates_provided(self, mock_client_cls):
-        from app.services.bq_utils import touch_seen_fhrsids
+        from app.services.fsa_liveness import touch_seen_fhrsids
 
         mock_client = mock_client_cls.return_value
         job = MagicMock()
@@ -1523,7 +1521,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.fsa_liveness.bigquery.Client')
     def test_link_superseded_enforces_delisted_to_active_100m_and_newest_rating_wins(self, mock_client_cls):
-        from app.services.bq_utils import link_superseded
+        from app.services.fsa_liveness import link_superseded
 
         mock_client = mock_client_cls.return_value
         job_link = MagicMock()
@@ -1549,7 +1547,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.bq_ingest.bigquery.Client')
     def test_load_filtered_data_from_bq_excludes_delisted_by_default_and_includes_when_requested(self, mock_client_cls):
-        from app.services.bq_utils import load_filtered_data_from_bq
+        from app.services.bq_ingest import load_filtered_data_from_bq
 
         mock_client = mock_client_cls.return_value
         mock_job = MagicMock()
@@ -1566,7 +1564,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
 
     @patch('app.services.gemini_enrichment.bigquery.Client')
     def test_execute_gemini_enrichment_excludes_delisted_rows(self, mock_client_cls):
-        from app.services.bq_utils import execute_gemini_enrichment
+        from app.services.gemini_enrichment import execute_gemini_enrichment
 
         mock_client = mock_client_cls.return_value
         execute_gemini_enrichment("p", "d", "t", fhrsids=["123"])

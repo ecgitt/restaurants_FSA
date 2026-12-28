@@ -3,28 +3,8 @@ from unittest.mock import patch
 import pytest
 
 import app.services.fsa_ingest
-from app.services.fsa_ingest import fetch_data_for_all_coordinates, parse_coordinates
+from app.services.fsa_ingest import fetch_data_for_all_coordinates
 
-
-def test_parse_coordinates_valid():
-    input_str = "0.1, 51.5\n-0.2, 52.0"
-    expected = [(0.1, 51.5), (-0.2, 52.0)]
-    result, errors = parse_coordinates(input_str)
-    assert result == expected
-    assert len(errors) == 0
-
-def test_parse_coordinates_mixed():
-    input_str = "0.1, 51.5\ninvalid_line\n-0.2, 52.0"
-    expected_valid = [(0.1, 51.5), (-0.2, 52.0)]
-    result, errors = parse_coordinates(input_str)
-    assert result == expected_valid
-    assert len(errors) == 1
-    assert "invalid_line" in errors[0]
-
-def test_parse_coordinates_empty():
-    result, errors = parse_coordinates("")
-    assert result == []
-    assert errors == []
 
 @patch.object(app.services.fsa_ingest, 'fetch_api_data')
 def test_fetch_data_for_all_coordinates(mock_fetch):

@@ -12,7 +12,7 @@ uv sync
 # Run offline test suite
 .venv/bin/pytest -q
 
-# Operator CLI (read-only status & scoring cost preview)
+# Operator CLI (status & scoring cost preview; neither changes restaurant data)
 .venv/bin/python scripts/restaurant_cli.py status
 .venv/bin/python scripts/restaurant_cli.py score --limit 5 --dry-run
 ```
