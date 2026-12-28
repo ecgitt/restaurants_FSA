@@ -101,7 +101,7 @@ def test_write_to_bigquery_logic_with_fixed_schema(mock_bq_client_constructor, m
             data[col] = [None] * len(data['FHRSID'])
 
     df = pd.DataFrame(data)
-    # Ensure FHRSID is string as it would be from data_processing layer
+    # Ensure FHRSID is string as the ingest step provides it
     df['FHRSID'] = df['FHRSID'].astype(str)
     # NewRatingPending is also often a string from APIs
     df['NewRatingPending'] = df['NewRatingPending'].astype(str)
