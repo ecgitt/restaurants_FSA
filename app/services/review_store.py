@@ -5,6 +5,7 @@ import logging
 import uuid
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from google.cloud import bigquery
 
@@ -19,18 +20,29 @@ logger = logging.getLogger(__name__)
 
 
 def _normalize_optional_bool(val: Any) -> Any:
-    """Coerce an optional bool-like input into ``True``, ``False``, or ``pd.NA``."""
+    """Coerce an optional bool-like input into ``True``, ``False``, or ``pd.NA``.
+
+    Raises ``ValueError`` for unrecognized strings or types so malformed triage
+    values cannot silently turn into ``True`` or ``False``.
+    """
+    if isinstance(val, (list, tuple, dict, set)):
+        raise ValueError(f"Invalid in_scope value {val!r}; expected true/false.")
     if pd.isna(val):
         return pd.NA
-    if isinstance(val, bool):
-        return val
+    if isinstance(val, (bool, np.bool_)):
+        return bool(val)
     if isinstance(val, str):
         low = val.strip().lower()
+        if low == "":
+            return pd.NA
         if low in ("true", "1", "yes"):
             return True
         if low in ("false", "0", "no"):
             return False
-    return bool(val)
+        raise ValueError(f"Invalid in_scope value {val!r}; expected true/false.")
+    if isinstance(val, (int, float, np.integer, np.floating)) and val in (0, 1):
+        return bool(val)
+    raise ValueError(f"Invalid in_scope value {val!r}; expected true/false.")
 
 
 def _normalize_rating_sources(series: pd.Series) -> tuple[list[Any] | None, str]:
@@ -69,11 +81,11 @@ def _parse_validated_ratings(
 
 
 def _normalize_in_scope_column(series: pd.Series) -> tuple[pd.Series | None, str]:
-    normalized = pd.Series(
-        [_normalize_optional_bool(val) for val in series],
-        index=series.index,
-        dtype="boolean",
-    )
+    try:
+        values = [_normalize_optional_bool(val) for val in series]
+    except ValueError as exc:
+        return None, str(exc)
+    normalized = pd.Series(values, index=series.index, dtype="boolean")
     if normalized.isna().any():
         return None, "Blank in_scope is not allowed (would erase stored in_scope)."
     return normalized, ""
@@ -197,7 +209,7 @@ def bulk_update_reviews(
         wait_for_job(job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
         affected = job.num_dml_affected_rows
         expected = len(df_clean)
-        if not isinstance(affected, int) or affected < expected:
+        if isinstance(affected, bool) or not isinstance(affected, int) or affected < expected:
             return (
                 False,
                 f"Updated only {affected} of {expected} requested row(s); check that every fhrsid exists.",

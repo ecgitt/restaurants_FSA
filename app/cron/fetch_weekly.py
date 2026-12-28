@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 from google.cloud import bigquery
 
-from app.core.bq_client import make_bq_client, wait_for_job
+from app.core.bq_client import is_cloud_run_runtime, make_bq_client, wait_for_job
 from app.services.bq_ingest import (
     MASTER_BQ_SCHEMA,
     BigQueryExecutionError,
@@ -224,10 +224,6 @@ def run_sync_for_config(config: dict) -> None:
     logger.info("Linked %d superseded establishment(s) to active successors.", linked)
 
 
-def _is_cloud_run_runtime() -> bool:
-    return bool(os.environ.get("CLOUD_RUN_JOB") or os.environ.get("K_SERVICE"))
-
-
 def main(argv: Sequence[str] | None = None, *, allow_local: bool = False) -> None:
     """Run every configured search area and fail loudly on any search area error."""
     if argv is not None:
@@ -240,7 +236,7 @@ def main(argv: Sequence[str] | None = None, *, allow_local: bool = False) -> Non
         args = parser.parse_args(argv)
         allow_local = allow_local or bool(args.allow_local)
 
-    if not (_is_cloud_run_runtime() or allow_local):
+    if not (is_cloud_run_runtime() or allow_local):
         raise SystemExit(
             "Weekly fetch refused outside Cloud Run (CLOUD_RUN_JOB / K_SERVICE not set). "
             "Pass --allow-local to run manually from a workstation."

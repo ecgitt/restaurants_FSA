@@ -191,6 +191,15 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
             self.assertIn('--allow-local', str(ctx.exception))
         mock_get_config.assert_not_called()
 
+    @patch('app.cron.fetch_weekly.get_config_params')
+    def test_main_refuses_whitespace_cloud_run_env_vars(self, mock_get_config):
+        for env in ({'CLOUD_RUN_JOB': '   '}, {'K_SERVICE': '  '}):
+            with patch.dict('os.environ', env, clear=True):
+                with self.assertRaises(SystemExit) as ctx:
+                    fetch_weekly.main([])
+                self.assertIn('--allow-local', str(ctx.exception))
+        mock_get_config.assert_not_called()
+
     @patch.dict('os.environ', {}, clear=True)
     @patch('app.cron.fetch_weekly.get_config_params', return_value=[])
     def test_main_allows_local_run_with_explicit_flag(self, mock_get_config):

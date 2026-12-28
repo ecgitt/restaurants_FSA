@@ -556,7 +556,13 @@ def build_carry_over_sql(bq_path: str, new_ids: Sequence[str] | None = None) -> 
     if new_ids:
         quoted = ", ".join(_sql_literal(str(fid).strip()) for fid in new_ids if str(fid).strip())
         if quoted:
-            scope_clause = f"AND (D.superseded_by IN ({quoted}) OR D.fhrsid IN ({quoted}))"
+            scope_clause = f"""AND D.superseded_by IN (
+          SELECT DISTINCT superseded_by
+          FROM `{bq_path}`
+          WHERE fsa_status = 'delisted'
+            AND superseded_by IS NOT NULL
+            AND (superseded_by IN ({quoted}) OR fhrsid IN ({quoted}))
+        )"""  # noqa: S608
 
     agg_exprs: list[str] = []
     set_exprs: list[str] = [
@@ -733,12 +739,16 @@ def _run_scoped_supersession(
         wait_for_job(client.query(build_carry_over_sql(bq_path)), timeout=GEMINI_BQ_TIMEOUT_SECONDS)
         return
 
-    for offset in range(0, len(scoped_ids), _SCOPE_CHUNK_SIZE):
-        chunk = scoped_ids[offset : offset + _SCOPE_CHUNK_SIZE]
+    chunks = [
+        scoped_ids[offset : offset + _SCOPE_CHUNK_SIZE]
+        for offset in range(0, len(scoped_ids), _SCOPE_CHUNK_SIZE)
+    ]
+    for chunk in chunks:
         wait_for_job(
             client.query(build_link_superseded_sql(bq_path, new_ids=chunk)),
             timeout=GEMINI_BQ_TIMEOUT_SECONDS,
         )
+    for chunk in chunks:
         wait_for_job(
             client.query(build_carry_over_sql(bq_path, new_ids=chunk)),
             timeout=GEMINI_BQ_TIMEOUT_SECONDS,
@@ -1081,13 +1091,17 @@ def link_superseded(
         wait_for_job(carry_job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
         return int(linked) if isinstance(linked, int) else 0
 
+    chunks = [
+        new_ids[offset : offset + _SCOPE_CHUNK_SIZE]
+        for offset in range(0, len(new_ids), _SCOPE_CHUNK_SIZE)
+    ]
     total_linked = 0
-    for offset in range(0, len(new_ids), _SCOPE_CHUNK_SIZE):
-        chunk = new_ids[offset : offset + _SCOPE_CHUNK_SIZE]
+    for chunk in chunks:
         link_job = bq_client.query(build_link_superseded_sql(table_ref, new_ids=chunk))
         wait_for_job(link_job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
         affected = getattr(link_job, "num_dml_affected_rows", 0) or 0
         total_linked += int(affected) if isinstance(affected, int) else 0
+    for chunk in chunks:
         carry_job = bq_client.query(build_carry_over_sql(table_ref, new_ids=chunk))
         wait_for_job(carry_job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
     return total_linked

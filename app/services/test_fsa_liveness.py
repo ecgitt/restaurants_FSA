@@ -121,6 +121,27 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
         self.assertIn("= 'visited'", carry_sql)
         self.assertIn("COALESCE(T.in_scope, S.d_in_scope)", carry_sql)
         self.assertNotIn("S.d_rated_first_seen > T.first_seen", carry_sql)
+        self.assertIn("D.superseded_by IN (", carry_sql)
+        self.assertIn("SELECT DISTINCT superseded_by", carry_sql)
+
+    @patch('app.services.fsa_liveness.bigquery.Client')
+    def test_link_superseded_runs_all_link_chunks_before_carry_over(self, mock_client_cls):
+        from app.services.fsa_liveness import _SCOPE_CHUNK_SIZE, link_superseded
+
+        mock_client = mock_client_cls.return_value
+        job = MagicMock()
+        job.num_dml_affected_rows = 1
+        mock_client.query.return_value = job
+
+        ids = [str(i) for i in range(_SCOPE_CHUNK_SIZE + 1)]
+        linked = link_superseded("p", "d", "t", new_ids=ids)
+        self.assertEqual(linked, 2)
+        sqls = [c.args[0] for c in mock_client.query.call_args_list]
+        self.assertEqual(len(sqls), 4)
+        self.assertIn("UPDATE SET T.superseded_by = S.active_fhrsid", sqls[0])
+        self.assertIn("UPDATE SET T.superseded_by = S.active_fhrsid", sqls[1])
+        self.assertIn("d_best_rated", sqls[2])
+        self.assertIn("d_best_rated", sqls[3])
 
     @patch('app.services.bq_ingest.bigquery.Client')
     def test_load_filtered_data_from_bq_excludes_delisted_by_default_and_includes_when_requested(self, mock_client_cls):

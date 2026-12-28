@@ -283,7 +283,7 @@ class TestADryRunSpendsNothing:
         mock_maps.assert_not_called()
         mock_gemini.assert_not_called()
         mock_postcodes.assert_not_called()
-        mock_materialize.assert_called_once()
+        mock_materialize.assert_not_called()
         assert client.query.call_count == 2
         assert 'CREATE OR REPLACE MODEL' in client.query.call_args_list[0].args[0]
         assert 'MERGE `p.d.t` T' in client.query.call_args_list[1].args[0]
@@ -630,11 +630,57 @@ class TestTableAndLiveModelGuards:
     def test_non_default_table_refuses_live_model_names(self, mock_bq):
         import pytest
 
-        for model_name in ('restaurant_preference_model', 'restaurant_preference_model_linear'):
+        cases = [
+            ('restaurant_preference_model', 'boosted_tree'),
+            ('restaurant_preference_model_linear', 'linear_reg'),
+            ('restaurant_preference_model ', 'boosted_tree'),
+            ('RESTAURANT_PREFERENCE_MODEL', 'boosted_tree'),
+        ]
+        for model_name, model_family in cases:
             for dry_run in (False, True):
                 with pytest.raises(ValueError, match='Refusing to train live model name'):
-                    train_model('p', 'd', 'fsa_copy', model_name, dry_run=dry_run)
+                    train_model(
+                        'p',
+                        'd',
+                        'fsa_copy',
+                        model_name,
+                        model_family=model_family,
+                        dry_run=dry_run,
+                    )
         mock_bq.assert_not_called()
+
+    @patch('app.services.bqml_training.bigquery.Client')
+    def test_boosted_tree_refuses_linear_suffix_model_names(self, mock_bq):
+        import pytest
+
+        for model_name in ('restaurant_preference_model_linear', 'eval_m_linear', 'eval_m_LINEAR'):
+            with pytest.raises(ValueError, match='_linear'):
+                train_model('p', 'd', 'fsa_master', model_name, model_family='boosted_tree')
+        mock_bq.assert_not_called()
+
+    @patch('app.services.bqml_training.bigquery.Client')
+    def test_linear_reg_refuses_bare_linear_suffix(self, mock_bq):
+        import pytest
+
+        with pytest.raises(ValueError, match='_linear'):
+            train_model('p', 'd', 'fsa_copy', '_linear', model_family='linear_reg')
+        mock_bq.assert_not_called()
+
+    @patch('app.services.bqml_training._materialize_model_weight_tables')
+    @patch('app.services.ml_prediction.rescore_all_in_scope_predictions', return_value=0)
+    @patch('app.services.bqml_training.bigquery.Client')
+    def test_non_default_table_or_model_skips_weight_table_materialization(
+        self, mock_bq, _mock_rescore, mock_materialize
+    ):
+        client = MagicMock()
+        client.query.return_value = MagicMock(job_id='copy-job')
+        mock_bq.return_value = client
+
+        train_model('p', 'd', 'fsa_copy', 'eval_m', dry_run=False, skip_preflight=True)
+        train_model('p', 'd', 'fsa_master', 'eval_m', dry_run=False, skip_preflight=True)
+        train_model('p', 'd', 'fsa_copy', 'eval_m_linear', model_family='linear_reg', dry_run=False, skip_preflight=True)
+
+        mock_materialize.assert_not_called()
 
 
 

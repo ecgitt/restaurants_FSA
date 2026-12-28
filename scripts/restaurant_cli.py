@@ -130,7 +130,11 @@ def _lookup_restaurant_by_fhrsid(
 
 
 def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
-    if args.name:
+    if args.name is not None:
+        if not args.name.strip():
+            msg = "Restaurant --name must not be empty."
+            _emit({"ok": False, "error": msg}, args.json, msg)
+            return 1
         target, matches = _lookup_active_fhrsid_by_name(
             client, args.project, args.dataset, args.table, args.name
         )
@@ -148,7 +152,11 @@ def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
             return 1
         fhrsid = str(target["fhrsid"]).strip()
     else:
-        fhrsid = str(args.fhrsid).strip()
+        fhrsid = "" if args.fhrsid is None else str(args.fhrsid).strip()
+        if not fhrsid:
+            msg = "Restaurant --fhrsid must not be empty."
+            _emit({"ok": False, "error": msg}, args.json, msg)
+            return 1
         target = _lookup_restaurant_by_fhrsid(
             client, args.project, args.dataset, args.table, fhrsid
         )
@@ -328,15 +336,26 @@ def _cmd_rescore(args: argparse.Namespace, client: bigquery.Client) -> int:
         client=client,
         progress_callback=progress,
     )
-    _materialize_model_weight_tables(
-        client,
-        args.project,
-        args.dataset,
-        args.model,
-        train_companion_linear=True,
+    materialized = (
+        args.table.strip() == DEFAULT_TABLE_ID
+        and args.model.strip() == DEFAULT_MODEL_NAME
     )
-    payload = {"ok": True, "model": args.model, "updated_rows": updated}
-    _emit(payload, args.json, f"Rescored {updated} in-scope row(s) and materialized weight tables.")
+    if materialized:
+        _materialize_model_weight_tables(
+            client,
+            args.project,
+            args.dataset,
+            args.model,
+            train_companion_linear=True,
+        )
+    payload = {
+        "ok": True,
+        "model": args.model,
+        "updated_rows": updated,
+        "materialized_weight_tables": materialized,
+    }
+    suffix = " and materialized weight tables." if materialized else "."
+    _emit(payload, args.json, f"Rescored {updated} in-scope row(s){suffix}")
     return 0
 
 

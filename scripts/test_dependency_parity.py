@@ -131,14 +131,33 @@ class TestOnePythonVersion(unittest.TestCase):
 
     def test_cloud_build_test_step_fails_fast(self):
         cb = (REPO / 'cloudbuild.yaml').read_text()
-        self.assertIn("id: 'run-tests'", cb)
-        set_e_pos = cb.find('set -euo pipefail')
-        if set_e_pos == -1:
-            set_e_pos = cb.find('set -e')
-        pytest_pos = cb.find('python -m pytest')
-        self.assertNotEqual(set_e_pos, -1, 'cloudbuild.yaml run-tests step must enable set -e')
-        self.assertNotEqual(pytest_pos, -1, 'cloudbuild.yaml run-tests step must run pytest')
-        self.assertLess(set_e_pos, pytest_pos, 'set -e must appear before python -m pytest')
+        marker = "id: 'run-tests'"
+        self.assertIn(marker, cb)
+        step_start = cb.index(marker)
+        next_step = cb.find("\n  - name:", step_start)
+        step_block = cb[step_start:] if next_step == -1 else cb[step_start:next_step]
+        lines = [line.strip() for line in step_block.splitlines()]
+        active_lines = [line for line in lines if line and not line.startswith('#')]
+        set_idx = next(
+            (i for i, line in enumerate(active_lines) if line == 'set -euo pipefail'),
+            -1,
+        )
+        pip_idx = next(
+            (i for i, line in enumerate(active_lines) if 'pip install' in line),
+            -1,
+        )
+        pytest_idx = next(
+            (i for i, line in enumerate(active_lines) if 'python -m pytest' in line),
+            -1,
+        )
+        ruff_idx = next(
+            (i for i, line in enumerate(active_lines) if 'ruff check .' in line),
+            -1,
+        )
+        self.assertNotEqual(set_idx, -1, 'run-tests step must enable set -euo pipefail')
+        self.assertGreater(pip_idx, set_idx, 'pip install must follow set -euo pipefail')
+        self.assertGreater(pytest_idx, pip_idx, 'pytest must follow pip install')
+        self.assertGreater(ruff_idx, pytest_idx, 'ruff check . must follow pytest')
 
     def test_dockerfile_runs_as_non_root_appuser(self):
         dockerfile = (REPO / 'Dockerfile').read_text()

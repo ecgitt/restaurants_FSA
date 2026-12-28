@@ -308,3 +308,12 @@ def test_explicit_bq_path_targets_copy_instead_of_default_table(mock_bq, mock_po
     assert 'fsa_master' not in merge_sql
 
 
+@patch('app.services.maps_enrichment.bigquery.Client')
+def test_empty_bq_path_is_rejected_without_falling_back_to_live_table(mock_bq):
+    import pytest
+
+    with pytest.raises(ValueError):
+        enrich_restaurants_by_fhrsid(fhrsids=['123'], bq_path='')
+    mock_bq.assert_not_called()
+
+

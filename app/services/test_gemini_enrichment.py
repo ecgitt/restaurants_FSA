@@ -772,3 +772,34 @@ def test_gemini_enrichment_query_generates_gemini_4_hydrogen_high_endpoint(mock_
     assert '"topP"' not in insights_query
     assert '"googleSearch": {}' in insights_query
     assert '"googleMaps": {}' in insights_query
+
+
+def test_stop_event_set_during_recents_skips_paid_ai_generate_and_merge():
+    import threading
+
+    from app.services.gemini_enrichment import _execute_single_gemini_batch
+
+    stop_event = threading.Event()
+    client = MagicMock()
+
+    def _query_side_effect(_sql):
+        stop_event.set()
+        return MagicMock()
+
+    client.query.side_effect = _query_side_effect
+
+    merged, tracked = _execute_single_gemini_batch(
+        client,
+        "p",
+        "d",
+        "t",
+        "eu.gemini",
+        "gemini-4-hydrogen",
+        ["123"],
+        60.0,
+        stop_event=stop_event,
+    )
+
+    assert (merged, tracked) == (0, False)
+    assert client.query.call_count == 1
+    assert "CREATE OR REPLACE TABLE" in client.query.call_args_list[0].args[0]

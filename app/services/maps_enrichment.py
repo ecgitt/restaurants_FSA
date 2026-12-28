@@ -268,7 +268,7 @@ def enrich_restaurants_by_fhrsid(
     client: bigquery.Client | None = None,
 ) -> int:
     """Enrich pending restaurants with Google Places metadata and MERGE into BigQuery."""
-    resolved_bq_path = validate_bq_table_path(bq_path or _get_bq_path())
+    resolved_bq_path = validate_bq_table_path(_get_bq_path() if bq_path is None else bq_path)
     api_key = _get_api_key()
     project_id, dataset_id, table_id = resolved_bq_path.split(".")
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)

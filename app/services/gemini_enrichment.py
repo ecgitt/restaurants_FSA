@@ -323,6 +323,7 @@ def _execute_single_gemini_batch(
     batch_ids: list[str],
     query_timeout: float | None,
     merge_lock: threading.Lock | None = None,
+    stop_event: threading.Event | None = None,
 ) -> tuple[int, bool]:
     run_id = uuid.uuid4().hex[:12]
     recents_table_id = f"recents_{run_id}"
@@ -342,6 +343,8 @@ def _execute_single_gemini_batch(
             filter_condition=filter_condition,
         )
         wait_for_job(client.query(q_recents), timeout=timeout)
+        if stop_event is not None and stop_event.is_set():
+            return 0, False
 
         q_insights = SCRIPT_GENERATE_INSIGHTS.format(
             project_id=project_id,
@@ -353,6 +356,8 @@ def _execute_single_gemini_batch(
             model_params_json=MODEL_PARAMS_JSON,
         )
         wait_for_job(client.query(q_insights), timeout=timeout)
+        if stop_event is not None and stop_event.is_set():
+            return 0, False
 
         log_insight_conformance(client, project_id, dataset_id, insights_table_id)
 
@@ -408,6 +413,7 @@ def _run_gemini_batch_with_recovery(
             batch_ids,
             query_timeout,
             merge_lock=merge_lock,
+            stop_event=stop_event,
         )
         return merged, tracked, []
     except TimeoutError as e:
@@ -555,8 +561,8 @@ def _run_batches_concurrently(
             fut.result()
     except BaseException:
         stop_event.set()
-        pool.shutdown(wait=True, cancel_futures=True)
         shut_down = True
+        pool.shutdown(wait=True, cancel_futures=True)
         raise
     finally:
         if not shut_down:

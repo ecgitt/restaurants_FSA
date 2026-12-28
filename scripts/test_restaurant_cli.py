@@ -286,3 +286,46 @@ def test_queue_filters_and_sorts_active_learning_modes(capsys):
     assert [i["fhrsid"] for i in out_desk["items"]] == ["1"]
     assert rc_src == 0
     assert [i["fhrsid"] for i in out_src["items"]] == ["2"]
+
+
+def test_rate_rejects_blank_name_or_fhrsid_without_querying(capsys):
+    mock_client = _base_patch()
+    with (
+        patch("scripts.restaurant_cli.make_bq_client", return_value=mock_client),
+        patch("scripts.restaurant_cli.bulk_update_reviews") as mock_bulk,
+    ):
+        rc_name = restaurant_cli.main(
+            ["--json", "rate", "--name", "", "--rating", "5", "--source", "visited"]
+        )
+        out_name = json.loads(capsys.readouterr().out)
+        rc_fid = restaurant_cli.main(
+            ["--json", "rate", "--fhrsid", "   ", "--rating", "5", "--source", "visited"]
+        )
+        out_fid = json.loads(capsys.readouterr().out)
+
+    assert rc_name == 1
+    assert out_name["ok"] is False
+    assert rc_fid == 1
+    assert out_fid["ok"] is False
+    mock_client.query.assert_not_called()
+    mock_bulk.assert_not_called()
+
+
+def test_rescore_skips_weight_materialization_for_non_default_table_or_model(capsys):
+    mock_client = _base_patch()
+    with (
+        patch("scripts.restaurant_cli.make_bq_client", return_value=mock_client),
+        patch(
+            "scripts.restaurant_cli.rescore_all_in_scope_predictions", return_value=5
+        ) as mock_rescore,
+        patch("scripts.restaurant_cli._materialize_model_weight_tables") as mock_mat,
+    ):
+        rc = restaurant_cli.main(
+            ["--json", "rescore", "--table", "fsa_copy", "--model", "eval_m"]
+        )
+        out = json.loads(capsys.readouterr().out)
+
+    assert rc == 0
+    assert out["materialized_weight_tables"] is False
+    mock_rescore.assert_called_once()
+    mock_mat.assert_not_called()

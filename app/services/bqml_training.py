@@ -467,15 +467,26 @@ def train_model(
     client: bigquery.Client | None = None,
 ):
     """Construct and execute a BQML model training query."""
-    if model_family == "linear_reg" and not model_name.endswith(LINEAR_MODEL_SUFFIX):
+    table_id = table_id.strip()
+    model_name = model_name.strip()
+    if model_family == "linear_reg" and (
+        not model_name.lower().endswith(LINEAR_MODEL_SUFFIX)
+        or model_name.lower() == LINEAR_MODEL_SUFFIX
+    ):
         raise ValueError(
             f"model_family='linear_reg' requires model_name ending with {LINEAR_MODEL_SUFFIX!r} "
             f"(got {model_name!r}) to avoid overwriting the primary boosted-tree model."
         )
-    if table_id != DEFAULT_TABLE_ID and model_name in {
-        DEFAULT_MODEL_NAME,
-        companion_linear_model_name(DEFAULT_MODEL_NAME),
-    }:
+    if model_family == "boosted_tree" and model_name.lower().endswith(LINEAR_MODEL_SUFFIX):
+        raise ValueError(
+            f"model_family='boosted_tree' must not use a {LINEAR_MODEL_SUFFIX!r} model_name "
+            f"(got {model_name!r}) to avoid overwriting the companion linear model."
+        )
+    live_model_names = {
+        DEFAULT_MODEL_NAME.lower(),
+        companion_linear_model_name(DEFAULT_MODEL_NAME).lower(),
+    }
+    if table_id.lower() != DEFAULT_TABLE_ID.lower() and model_name.lower() in live_model_names:
         raise ValueError(
             f"Refusing to train live model name {model_name!r} on non-default table {table_id!r}; "
             "pass a separate model_name."
@@ -546,13 +557,14 @@ def train_model(
             client=bq_client,
             progress_callback=progress_callback,
         )
-        _materialize_model_weight_tables(
-            bq_client,
-            project_id,
-            dataset_id,
-            model_name,
-            train_companion_linear=should_train_companion,
-        )
+        if table_id == DEFAULT_TABLE_ID and model_name == DEFAULT_MODEL_NAME:
+            _materialize_model_weight_tables(
+                bq_client,
+                project_id,
+                dataset_id,
+                model_name,
+                train_companion_linear=should_train_companion,
+            )
         return query_job.job_id
     except GoogleCloudError as e:
         logger.error("BigQuery execution failed: %s", e)

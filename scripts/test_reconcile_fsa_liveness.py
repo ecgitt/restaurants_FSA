@@ -361,6 +361,9 @@ def test_sql_builders_enforce_liveness_and_100m_rules():
     assert "COALESCE(T.in_scope, S.d_in_scope)" in carry_sql
     assert "= 'visited'" in carry_sql
     assert "S.d_rated_first_seen > T.first_seen" not in carry_sql
+    assert "D.superseded_by IN (" in carry_sql
+    assert "SELECT DISTINCT superseded_by" in carry_sql
+    assert "AND (D.superseded_by IN (" not in carry_sql
     assert "COALESCE(T.user_rating_10pt_backup, S.d_user_rating_10pt_backup)" in carry_sql
 
     non_std_sql = build_candidates_query("proj.ds.fsa_master", only_non_standard_ratings=True)

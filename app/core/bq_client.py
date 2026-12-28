@@ -172,7 +172,10 @@ def get_gcloud_access_token(account: str) -> str:
 
 def is_cloud_run_runtime() -> bool:
     """Return True when executing inside a managed Cloud Run service or job."""
-    return bool(os.environ.get("CLOUD_RUN_JOB") or os.environ.get("K_SERVICE"))
+    return bool(
+        (os.environ.get("CLOUD_RUN_JOB") or "").strip()
+        or (os.environ.get("K_SERVICE") or "").strip()
+    )
 
 
 def make_bq_client(
