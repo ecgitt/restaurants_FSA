@@ -206,10 +206,12 @@ def _run_maps_step(
     total_target: int,
     never_maps: int,
     *,
+    table_ref: str,
     force_maps: bool,
     maps_max_age_days: int | None,
     maps_cutoff_date: Any | None,
     progress_callback: Callable[[str], None] | None,
+    client: bigquery.Client | None = None,
 ) -> str | None:
     if not maps_missing:
         if progress_callback:
@@ -231,7 +233,13 @@ def _run_maps_step(
             f"({never_maps} missing, {refreshed_maps} stale/forced)..."
         )
     maps_force_regen = bool(force_maps or maps_max_age_days is not None or maps_cutoff_date is not None)
-    maps_kwargs: dict[str, Any] = {"limit": len(maps_missing), "force_regen": maps_force_regen}
+    maps_kwargs: dict[str, Any] = {
+        "limit": len(maps_missing),
+        "force_regen": maps_force_regen,
+        "bq_path": table_ref,
+    }
+    if client is not None:
+        maps_kwargs["client"] = client
     if progress_callback is not None:
         maps_kwargs["progress_callback"] = progress_callback
     try:
@@ -261,6 +269,8 @@ def _run_gemini_step(
     total_target: int,
     never_profiled: int,
     progress_callback: Callable[[str], None] | None,
+    *,
+    client: bigquery.Client | None = None,
 ) -> str | None:
     if not gemini_missing:
         if progress_callback:
@@ -283,6 +293,8 @@ def _run_gemini_step(
             f"across {gemini_batches} batch(es) ({never_profiled} missing, {refreshed} stale/forced)..."
         )
     gemini_kwargs: dict[str, Any] = {"fhrsids": gemini_missing}
+    if client is not None:
+        gemini_kwargs["client"] = client
     if progress_callback is not None:
         gemini_kwargs["progress_callback"] = progress_callback
     try:
@@ -303,6 +315,8 @@ def _run_postcodes_step(
     table_id: str,
     postcodes_missing: list[str],
     progress_callback: Callable[[str], None] | None,
+    *,
+    client: bigquery.Client | None = None,
 ) -> str | None:
     if not postcodes_missing:
         return None
@@ -312,7 +326,14 @@ def _run_postcodes_step(
             f"📮 Enriching UK postcode demographics for {len(postcodes_missing)} restaurant(s)..."
         )
     try:
-        enrich_postcodes(project_id=project_id, dataset_id=dataset_id, master_table=table_id)
+        pc_kwargs: dict[str, Any] = {
+            "project_id": project_id,
+            "dataset_id": dataset_id,
+            "master_table": table_id,
+        }
+        if client is not None:
+            pc_kwargs["client"] = client
+        enrich_postcodes(**pc_kwargs)
     except Exception as e:
         logger.error("Postcode Demographics Auto-enrichment failed: %s", e)
         return f"Pre-prediction Postcode enrichment failed: {e}"
@@ -379,10 +400,12 @@ def generate_predictions(
         split["maps"],
         len(fhrsids),
         split["never_looked_up_maps"],
+        table_ref=table_ref,
         force_maps=force_maps,
         maps_max_age_days=maps_max_age_days,
         maps_cutoff_date=maps_cutoff_date,
         progress_callback=progress_callback,
+        client=client,
     )
     if maps_err:
         return False, maps_err
@@ -395,11 +418,19 @@ def generate_predictions(
         len(fhrsids),
         split["never_profiled"],
         progress_callback,
+        client=client,
     )
     if gemini_err:
         return False, gemini_err
 
-    pc_err = _run_postcodes_step(project_id, dataset_id, table_id, split["postcodes"], progress_callback)
+    pc_err = _run_postcodes_step(
+        project_id,
+        dataset_id,
+        table_id,
+        split["postcodes"],
+        progress_callback,
+        client=client,
+    )
     if pc_err:
         return False, pc_err
 

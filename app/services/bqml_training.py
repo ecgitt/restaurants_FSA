@@ -9,7 +9,12 @@ from typing import Any
 from google.cloud import bigquery
 from google.cloud.exceptions import GoogleCloudError
 
-from app.core.bq_client import make_bq_client, wait_for_job
+from app.core.bq_client import (
+    DEFAULT_MODEL_NAME,
+    DEFAULT_TABLE_ID,
+    make_bq_client,
+    wait_for_job,
+)
 from app.core.model_features import (
     counterweight_linear_replication_sql,
     counterweight_linear_where_clause,
@@ -151,10 +156,12 @@ def _run_maps_preflight(
     maps_missing: list[str],
     total_rows: int,
     *,
+    table_ref: str,
     force_maps: bool,
     maps_max_age_days: int | None,
     maps_cutoff_date: Any | None,
     progress_callback: Callable[[str], None] | None,
+    client: bigquery.Client | None = None,
 ) -> None:
     if not maps_missing:
         if progress_callback:
@@ -171,9 +178,11 @@ def _run_maps_preflight(
     maps_force_regen = bool(
         force_maps or maps_max_age_days is not None or maps_cutoff_date is not None
     )
-    maps_kwargs: dict[str, Any] = {"limit": len(maps_missing)}
+    maps_kwargs: dict[str, Any] = {"limit": len(maps_missing), "bq_path": table_ref}
     if maps_force_regen:
         maps_kwargs["force_regen"] = True
+    if client is not None:
+        maps_kwargs["client"] = client
     if progress_callback is not None:
         maps_kwargs["progress_callback"] = progress_callback
     try:
@@ -200,6 +209,8 @@ def _run_gemini_preflight(
     gemini_missing: list[str],
     total_rows: int,
     progress_callback: Callable[[str], None] | None,
+    *,
+    client: bigquery.Client | None = None,
 ) -> None:
     if not gemini_missing:
         if progress_callback:
@@ -214,6 +225,8 @@ def _run_gemini_preflight(
             f"✨ Regenerating Gemini profiles for {len(gemini_missing)} labeled restaurant(s)..."
         )
     gemini_kwargs: dict[str, Any] = {"fhrsids": gemini_missing}
+    if client is not None:
+        gemini_kwargs["client"] = client
     if progress_callback is not None:
         gemini_kwargs["progress_callback"] = progress_callback
     try:
@@ -235,6 +248,8 @@ def _run_postcode_preflight(
     table_id: str,
     postcode_missing: list[str],
     progress_callback: Callable[[str], None] | None,
+    *,
+    client: bigquery.Client | None = None,
 ) -> None:
     if not postcode_missing:
         return
@@ -244,7 +259,14 @@ def _run_postcode_preflight(
             f"📮 Enriching UK postcode demographics for {len(postcode_missing)} restaurant(s)..."
         )
     try:
-        enriched = enrich_postcodes(project_id=project_id, dataset_id=dataset_id, master_table=table_id)
+        pc_kwargs: dict[str, Any] = {
+            "project_id": project_id,
+            "dataset_id": dataset_id,
+            "master_table": table_id,
+        }
+        if client is not None:
+            pc_kwargs["client"] = client
+        enriched = enrich_postcodes(**pc_kwargs)
         if isinstance(enriched, int) and enriched > 0:
             logger.info("JIT: Enriched %d new postcodes with demographic data.", enriched)
     except PreFlightEnrichmentError:
@@ -269,6 +291,7 @@ def run_jit_preflight(
     gemini_cutoff_date: Any | None = None,
     refresh_missing_stage2_pillars: bool = False,
     progress_callback: Callable[[str], None] | None = None,
+    enrichment_client: bigquery.Client | None = None,
 ) -> None:
     """Fill in or refresh labeled Stage-2 candidate rows before training on them."""
     source_table = f"{project_id}.{dataset_id}.{table_id}"
@@ -324,13 +347,30 @@ def run_jit_preflight(
     _run_maps_preflight(
         maps_missing,
         len(rows),
+        table_ref=source_table,
         force_maps=force_maps,
         maps_max_age_days=maps_max_age_days,
         maps_cutoff_date=maps_cutoff_date,
         progress_callback=progress_callback,
+        client=enrichment_client,
     )
-    _run_gemini_preflight(project_id, dataset_id, table_id, gemini_missing, len(rows), progress_callback)
-    _run_postcode_preflight(project_id, dataset_id, table_id, postcode_missing, progress_callback)
+    _run_gemini_preflight(
+        project_id,
+        dataset_id,
+        table_id,
+        gemini_missing,
+        len(rows),
+        progress_callback,
+        client=enrichment_client,
+    )
+    _run_postcode_preflight(
+        project_id,
+        dataset_id,
+        table_id,
+        postcode_missing,
+        progress_callback,
+        client=enrichment_client,
+    )
 
     if maps_missing or gemini_missing:
         if progress_callback:
@@ -427,6 +467,20 @@ def train_model(
     client: bigquery.Client | None = None,
 ):
     """Construct and execute a BQML model training query."""
+    if model_family == "linear_reg" and not model_name.endswith(LINEAR_MODEL_SUFFIX):
+        raise ValueError(
+            f"model_family='linear_reg' requires model_name ending with {LINEAR_MODEL_SUFFIX!r} "
+            f"(got {model_name!r}) to avoid overwriting the primary boosted-tree model."
+        )
+    if table_id != DEFAULT_TABLE_ID and model_name in {
+        DEFAULT_MODEL_NAME,
+        companion_linear_model_name(DEFAULT_MODEL_NAME),
+    }:
+        raise ValueError(
+            f"Refusing to train live model name {model_name!r} on non-default table {table_id!r}; "
+            "pass a separate model_name."
+        )
+
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     full_model_name = f"{project_id}.{dataset_id}.{model_name}"
     source_table = f"{project_id}.{dataset_id}.{table_id}"
@@ -445,6 +499,7 @@ def train_model(
             gemini_cutoff_date=gemini_cutoff_date,
             refresh_missing_stage2_pillars=refresh_missing_stage2_pillars,
             progress_callback=progress_callback,
+            enrichment_client=client,
         )
 
     tree_query = build_create_model_sql(

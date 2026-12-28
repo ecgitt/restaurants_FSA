@@ -366,3 +366,23 @@ def test_sql_builders_enforce_liveness_and_100m_rules():
     non_std_sql = build_candidates_query("proj.ds.fsa_master", only_non_standard_ratings=True)
     assert "fsa_status IS DISTINCT FROM 'delisted'" in non_std_sql
     assert "ratingvalue NOT IN ('1', '2', '3', '4', '5')" in non_std_sql
+
+
+def test_cli_rejects_dry_run_combined_with_execute():
+    from unittest.mock import patch
+
+    import pytest
+
+    from scripts import reconcile_fsa_liveness
+
+    with patch("scripts.reconcile_fsa_liveness.reconcile_fsa_liveness") as mock_rec:
+        with pytest.raises(SystemExit) as exc:
+            reconcile_fsa_liveness.main(["--dry-run", "--execute"])
+        assert exc.value.code == 2
+        mock_rec.assert_not_called()
+
+        assert reconcile_fsa_liveness.main(["--dry-run"]) == 0
+        assert mock_rec.call_args.kwargs["execute"] is False
+
+        assert reconcile_fsa_liveness.main(["--execute"]) == 0
+        assert mock_rec.call_args.kwargs["execute"] is True

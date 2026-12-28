@@ -191,6 +191,53 @@ def test_parallel_batch_enrichment_runs_ai_generate_concurrently_and_serializes_
     assert mock_client.delete_table.call_count == 6
 
 
+def test_keyboard_interrupt_cancels_queued_gemini_batches():
+    """Ctrl-C during concurrent enrichment must stop queued batches from starting."""
+    lock = threading.Lock()
+    started = 0
+    first_done = False
+
+    def fake_query(sql: str):
+        nonlocal started
+        job = MagicMock()
+        job.num_dml_affected_rows = 1
+
+        def fake_result(timeout=None):
+            nonlocal started
+            if 'AI.GENERATE' in sql:
+                with lock:
+                    started += 1
+                time.sleep(0.08)
+            return []
+
+        job.result.side_effect = fake_result
+        return job
+
+    def interrupt_on_first_merge(msg: str) -> None:
+        nonlocal first_done
+        if 'merged:' in msg and not first_done:
+            first_done = True
+            raise KeyboardInterrupt("simulated Ctrl-C")
+
+    mock_client = MagicMock()
+    mock_client.query.side_effect = fake_query
+    ids = [str(i) for i in range(20)]
+
+    with pytest.raises(KeyboardInterrupt):
+        execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=ids,
+            batch_size=1,
+            max_concurrency=2,
+            progress_callback=interrupt_on_first_merge,
+            client=mock_client,
+        )
+
+    assert started <= 4, f"Expected queued batches to be cancelled, but {started}/20 started"
+
+
 def test_model_params_carry_no_triple_quote():
     """It is embedded in r-triple-quotes -- a triple quote inside would terminate the literal early."""
     assert "'''" not in MODEL_PARAMS_JSON

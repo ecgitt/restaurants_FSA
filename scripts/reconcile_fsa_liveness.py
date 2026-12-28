@@ -11,8 +11,9 @@ from app.services.fsa_liveness import DEFAULT_BQ_PATH, reconcile_fsa_liveness
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Reconcile FSA liveness and link superseded FHRSIDs.")
     parser.add_argument("--bq_path", default=DEFAULT_BQ_PATH, help="Full BigQuery table path.")
-    parser.add_argument("--dry-run", action="store_true", help="Preview probe results without modifying BigQuery.")
-    parser.add_argument("--execute", action="store_true", help="Write probe results to BigQuery.")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--dry-run", action="store_true", help="Preview probe results without modifying BigQuery.")
+    mode_group.add_argument("--execute", action="store_true", help="Write probe results to BigQuery.")
     parser.add_argument("--only-duplicates", action="store_true", help="Check name+postcode duplicate groups.")
     parser.add_argument(
         "--only-non-standard-ratings",

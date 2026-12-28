@@ -345,7 +345,7 @@ def test_stale_maps_refresh_passes_force_regen_so_non_null_lookup_at_is_updated(
 
     generate_predictions('p', 'd', 't', 'm', target_fhrsids=['1'], maps_max_age_days=60)
 
-    mock_maps.assert_called_once_with(['1'], limit=1, force_regen=True)
+    mock_maps.assert_called_once_with(['1'], limit=1, force_regen=True, bq_path='p.d.t')
 
 
 class TestTheFindQueryReturnsOneRowPerRestaurant:
@@ -630,7 +630,9 @@ def test_a_row_never_looked_up_goes_to_places():
             'project', 'dataset', 'table', 'model', target_fhrsids=['124'])
 
     assert success is True
-    calls.maps.assert_called_once_with(['124'], limit=1, force_regen=False)
+    calls.maps.assert_called_once_with(
+        ['124'], limit=1, force_regen=False, bq_path='project.dataset.table'
+    )
     calls.gemini.assert_not_called()
 
 
@@ -681,6 +683,21 @@ def test_the_force_flags_regenerate_data_that_is_already_there():
             force_maps=True, force_gemini=True)
 
     assert success is True
-    calls.maps.assert_called_once_with(['129'], limit=1, force_regen=True)
+    calls.maps.assert_called_once_with(
+        ['129'], limit=1, force_regen=True, bq_path='project.dataset.table'
+    )
     calls.gemini.assert_called_once_with(
         'project', 'dataset', 'table', fhrsids=['129'])
+
+
+@patch('app.services.ml_prediction.bigquery.Client')
+@patch('app.services.ml_prediction.enrich_restaurants_by_fhrsid', return_value=1)
+@patch('app.services.ml_prediction.execute_gemini_enrichment', return_value=True)
+def test_generate_predictions_passes_copy_table_to_maps(mock_gemini, mock_maps, mock_bq):
+    row = DummyRow('1', maps_rating=None, maps_lookup_at=None, gemini_insights_structured='{"match_score": 80}')
+    mock_bq.return_value = _mock_client([row])
+
+    ok, _ = generate_predictions('p', 'd', 'fsa_copy', 'eval_m', target_fhrsids=['1'])
+
+    assert ok is True
+    assert mock_maps.call_args.kwargs['bq_path'] == 'p.d.fsa_copy'

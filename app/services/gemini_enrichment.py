@@ -393,7 +393,10 @@ def _run_gemini_batch_with_recovery(
     retried_singles: set[str],
     progress_callback: Callable[[str], None] | None = None,
     merge_lock: threading.Lock | None = None,
+    stop_event: threading.Event | None = None,
 ) -> tuple[int, bool, list[str]]:
+    if stop_event is not None and stop_event.is_set():
+        return 0, False, []
     try:
         merged, tracked = _execute_single_gemini_batch(
             client,
@@ -408,6 +411,8 @@ def _run_gemini_batch_with_recovery(
         )
         return merged, tracked, []
     except TimeoutError as e:
+        if stop_event is not None and stop_event.is_set():
+            return 0, False, []
         if len(batch_ids) > 1:
             mid = len(batch_ids) // 2
             left_ids, right_ids = batch_ids[:mid], batch_ids[mid:]
@@ -434,6 +439,7 @@ def _run_gemini_batch_with_recovery(
                 retried_singles,
                 progress_callback,
                 merge_lock=merge_lock,
+                stop_event=stop_event,
             )
             right_m, right_t, right_f = _run_gemini_batch_with_recovery(
                 client,
@@ -447,6 +453,7 @@ def _run_gemini_batch_with_recovery(
                 retried_singles,
                 progress_callback,
                 merge_lock=merge_lock,
+                stop_event=stop_event,
             )
             return left_m + right_m, (left_t or right_t), left_f + right_f
 
@@ -466,6 +473,7 @@ def _run_gemini_batch_with_recovery(
                 retried_singles,
                 progress_callback,
                 merge_lock=merge_lock,
+                stop_event=stop_event,
             )
         logger.error("Single-row Gemini timeout persisted for fhrsid=%s (%s); skipping.", fid, e)
         return 0, False, [fid]
@@ -530,6 +538,31 @@ def _passes_enrichment_tolerance(
     return True
 
 
+def _run_batches_concurrently(
+    batches: list[list[str]],
+    concurrency: int,
+    run_batch_fn: Callable[[int, list[str]], None],
+    stop_event: threading.Event,
+) -> None:
+    pool = ThreadPoolExecutor(max_workers=min(concurrency, len(batches)))
+    shut_down = False
+    try:
+        futures = [
+            pool.submit(run_batch_fn, batch_idx, batch_ids)
+            for batch_idx, batch_ids in enumerate(batches, start=1)
+        ]
+        for fut in as_completed(futures):
+            fut.result()
+    except BaseException:
+        stop_event.set()
+        pool.shutdown(wait=True, cancel_futures=True)
+        shut_down = True
+        raise
+    finally:
+        if not shut_down:
+            pool.shutdown(wait=True)
+
+
 def execute_gemini_enrichment(
     project_id: str,
     dataset_id: str,
@@ -582,6 +615,7 @@ def execute_gemini_enrichment(
     failed_fhrsids: list[str] = []
     total_target = len(target_fhrsids)
     state_lock = threading.Lock()
+    stop_event = threading.Event()
     merge_lock = threading.Lock() if (effective_concurrency > 1 and len(batches) > 1) else None
 
     def _emit_progress(msg: str) -> None:
@@ -591,6 +625,8 @@ def execute_gemini_enrichment(
 
     def _run_indexed_batch(batch_idx: int, batch_ids: list[str]) -> None:
         nonlocal total_merged, tracked_dml_counts, completed_batches
+        if stop_event.is_set():
+            return
         batch_start_ts = time.monotonic()
         start_row = (batch_idx - 1) * effective_batch_size + 1
         end_row = start_row + len(batch_ids) - 1
@@ -610,6 +646,7 @@ def execute_gemini_enrichment(
             set(),
             _emit_progress if progress_callback else None,
             merge_lock=merge_lock,
+            stop_event=stop_event,
         )
         batch_elapsed = time.monotonic() - batch_start_ts
         with state_lock:
@@ -633,13 +670,7 @@ def execute_gemini_enrichment(
         for batch_idx, batch_ids in enumerate(batches, start=1):
             _run_indexed_batch(batch_idx, batch_ids)
     else:
-        with ThreadPoolExecutor(max_workers=min(effective_concurrency, len(batches))) as pool:
-            futures = [
-                pool.submit(_run_indexed_batch, batch_idx, batch_ids)
-                for batch_idx, batch_ids in enumerate(batches, start=1)
-            ]
-            for fut in as_completed(futures):
-                fut.result()
+        _run_batches_concurrently(batches, effective_concurrency, _run_indexed_batch, stop_event)
 
     return _passes_enrichment_tolerance(
         total_target, total_merged, tracked_dml_counts, failed_fhrsids

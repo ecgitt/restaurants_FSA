@@ -12,7 +12,7 @@ from typing import Any
 import requests
 from google.cloud import bigquery
 
-from app.core.bq_client import make_bq_client, wait_for_job
+from app.core.bq_client import make_bq_client, validate_bq_table_path, wait_for_job
 from app.core.profile_freshness import (
     PreFlightEnrichmentError,
     max_allowed_enrichment_failures,
@@ -260,6 +260,7 @@ def enrich_restaurants_by_fhrsid(
     limit: int = 1000,
     force_regen: bool = False,
     *,
+    bq_path: str | None = None,
     request_timeout: float = MAPS_HTTP_TIMEOUT_SECONDS,
     bq_timeout: float = MAPS_BQ_TIMEOUT_SECONDS,
     raise_on_error: bool = True,
@@ -267,9 +268,9 @@ def enrich_restaurants_by_fhrsid(
     client: bigquery.Client | None = None,
 ) -> int:
     """Enrich pending restaurants with Google Places metadata and MERGE into BigQuery."""
-    bq_path = _get_bq_path()
+    resolved_bq_path = validate_bq_table_path(bq_path or _get_bq_path())
     api_key = _get_api_key()
-    project_id, dataset_id, table_id = bq_path.split(".")
+    project_id, dataset_id, table_id = resolved_bq_path.split(".")
     bq_client = client or make_bq_client(project_id, client_cls=bigquery.Client)
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
 

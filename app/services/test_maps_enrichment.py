@@ -290,3 +290,21 @@ def test_select_query_excludes_delisted_rows(mock_bq):
     assert "fsa_status IS DISTINCT FROM 'delisted'" in select_sql
 
 
+@patch('app.services.maps_enrichment.time.sleep')
+@patch('app.services.maps_enrichment.requests.post')
+@patch('app.services.maps_enrichment.bigquery.Client')
+def test_explicit_bq_path_targets_copy_instead_of_default_table(mock_bq, mock_post, _sleep):
+    client = _mock_client([DummyRow()])
+    mock_bq.return_value = client
+    mock_post.return_value = _response({})
+
+    enrich_restaurants_by_fhrsid(fhrsids=['123'], bq_path='p.d.fsa_copy')
+
+    select_sql = client.query.call_args_list[0].args[0]
+    merge_sql = _merge_query(client)
+    assert '`p.d.fsa_copy`' in select_sql
+    assert '`p.d.fsa_copy`' in merge_sql
+    assert 'fsa_master' not in select_sql
+    assert 'fsa_master' not in merge_sql
+
+

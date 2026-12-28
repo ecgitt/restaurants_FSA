@@ -140,7 +140,7 @@ def test_training_refreshes_stale_maps_lookups_with_force_regen_when_configured(
 
     train_model('p', 'd', 't', 'm', dry_run=False, maps_cutoff_date='2025-01-01')
 
-    mock_maps.assert_called_once_with(['1'], limit=1, force_regen=True)
+    mock_maps.assert_called_once_with(['1'], limit=1, force_regen=True, bq_path='p.d.t')
 
 
 @patch('app.services.bqml_training.execute_gemini_enrichment')
@@ -252,7 +252,7 @@ class TestADryRunSpendsNothing:
         client.query.return_value = train_job
         mock_bq.return_value = client
 
-        job_id = train_model('p', 'd', 't', 'restaurant_preference_model', skip_preflight=True)
+        job_id = train_model('p', 'd', 'fsa_master', 'restaurant_preference_model', skip_preflight=True)
 
         assert job_id == 'sync-ok'
         mock_fi.assert_called_once()
@@ -488,7 +488,7 @@ class TestStrictPreFlightGateAndOrdering:
         client.query.return_value = train_job
         mock_bq.return_value = client
 
-        job_id = train_model('p', 'd', 't', 'restaurant_preference_model', skip_preflight=True)
+        job_id = train_model('p', 'd', 'fsa_master', 'restaurant_preference_model', skip_preflight=True)
 
         assert job_id == 'sync-ok'
         mock_fi.assert_called_once()
@@ -552,12 +552,12 @@ class TestStage2TrainingAndModelFamilies:
         client = _mock_client([])
         mock_bq.return_value = client
 
-        train_model('p', 'd', 't', 'restaurant_preference_model', dry_run=False)
+        train_model('p', 'd', 'fsa_master', 'restaurant_preference_model', dry_run=False)
 
         submitted = [c.args[0] for c in client.query.call_args_list]
         assert any('CREATE OR REPLACE MODEL `p.d.restaurant_preference_model_linear`' in q for q in submitted)
         assert any('CREATE OR REPLACE MODEL `p.d.restaurant_preference_model`' in q for q in submitted)
-        assert any('MERGE `p.d.t` T' in q and 'ML.PREDICT(MODEL `p.d.restaurant_preference_model`' in q for q in submitted)
+        assert any('MERGE `p.d.fsa_master` T' in q and 'ML.PREDICT(MODEL `p.d.restaurant_preference_model`' in q for q in submitted)
 
     @patch('app.services.bqml_training.execute_gemini_enrichment', return_value=True)
     @patch('app.services.bqml_training.bigquery.Client')
@@ -598,6 +598,43 @@ class TestStage2TrainingAndModelFamilies:
         run_jit_preflight(client, 'p', 'd', 't')
         preflight_sql = client.query.call_args_list[0].args[0]
         assert "m.fsa_status IS DISTINCT FROM 'delisted'" in preflight_sql
+
+
+class TestTableAndLiveModelGuards:
+    """Training on a copy or passing linear_reg must never overwrite live tables or models."""
+
+    @patch('app.services.bqml_training.enrich_restaurants_by_fhrsid', return_value=1)
+    @patch('app.services.bqml_training.bigquery.Client')
+    def test_training_preflight_passes_source_table_to_maps(self, mock_bq, mock_maps):
+        mock_bq.return_value = _mock_client([DummyRow('1', maps_lookup_at=None)])
+
+        train_model('p', 'd', 'fsa_copy', 'eval_m', dry_run=False)
+
+        assert mock_maps.call_args.kwargs['bq_path'] == 'p.d.fsa_copy'
+
+    @patch('app.services.bqml_training.bigquery.Client')
+    def test_linear_reg_refuses_primary_model_name(self, mock_bq):
+        import pytest
+
+        with pytest.raises(ValueError, match='_linear'):
+            train_model(
+                'p',
+                'd',
+                'fsa_master',
+                'restaurant_preference_model',
+                model_family='linear_reg',
+            )
+        mock_bq.assert_not_called()
+
+    @patch('app.services.bqml_training.bigquery.Client')
+    def test_non_default_table_refuses_live_model_names(self, mock_bq):
+        import pytest
+
+        for model_name in ('restaurant_preference_model', 'restaurant_preference_model_linear'):
+            for dry_run in (False, True):
+                with pytest.raises(ValueError, match='Refusing to train live model name'):
+                    train_model('p', 'd', 'fsa_copy', model_name, dry_run=dry_run)
+        mock_bq.assert_not_called()
 
 
 
