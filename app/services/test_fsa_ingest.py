@@ -1,11 +1,15 @@
-import unittest  # Changed from pytest to unittest for consistency with TestAppendToBigQuery
+import unittest
 from typing import Any
 from unittest.mock import patch
 
-import pandas as pd
+import pytest
 
+import app.services.fsa_ingest
 from app.services.bq_ingest import ORIGINAL_COLUMNS_TO_KEEP
-from app.services.fsa_ingest import process_and_update_master_data
+from app.services.fsa_ingest import (
+    fetch_data_for_all_coordinates,
+    process_and_update_master_data,
+)
 
 
 # --- Tests for process_and_update_master_data (modified) ---
@@ -431,211 +435,6 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         self.assertEqual(len(new_restaurants), 1)
         self.assertEqual(new_restaurants[0]['FHRSID'], "newid")
 
-
-class TestPlausibleConflictScore(unittest.TestCase):
-
-    def test_high_disagreement_sit_down_scores_higher_than_aligned_sit_down(self):
-        from app.core.priority_scoring import compute_active_learning_voi_scores
-
-        df = pd.DataFrame([
-            {
-                'fhrsid': '1',
-                'match_score': 90,
-                'predicted_user_rating': 1.56,
-                'pillar_community_score': 9,
-                'maps_reviews': 15,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            {
-                'fhrsid': '2',
-                'match_score': 80,
-                'predicted_user_rating': 5.0,
-                'pillar_community_score': 6,
-                'maps_reviews': 250,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-        ])
-        scores, _ = compute_active_learning_voi_scores(df)
-        self.assertGreater(scores.iloc[0], scores.iloc[1])
-        self.assertGreater(scores.iloc[0], 40.0)
-
-    def test_non_sit_down_and_non_restaurant_dining_are_zeroed(self):
-        from app.core.priority_scoring import (
-            compute_active_learning_voi_scores,
-        )
-
-        df = pd.DataFrame([
-            {
-                'fhrsid': '1',
-                'match_score': 95,
-                'predicted_user_rating': 1.5,
-                'pillar_is_sit_down': False,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            {
-                'fhrsid': '2',
-                'match_score': 95,
-                'predicted_user_rating': 1.5,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'FAST_FOOD_TAKEAWAY',
-            },
-            # Unprofiled row (NULL pillar fields) must receive 0.0
-            {
-                'fhrsid': '3',
-                'match_score': None,
-                'predicted_user_rating': 1.0,
-                'tree_pred': 1.0,
-                'lin_pred': 1.0,
-                'pillar_is_sit_down': None,
-                'pillar_establishment_type': None,
-            },
-            # Stage-1 capped chain row (tree_pred == lin_pred <= 2.0) must receive 0.0
-            {
-                'fhrsid': '4',
-                'match_score': 75,
-                'predicted_user_rating': 1.75,
-                'tree_pred': 1.75,
-                'lin_pred': 1.75,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-        ])
-        scores, _ = compute_active_learning_voi_scores(df)
-        self.assertEqual(list(scores), [0.0, 0.0, 0.0, 0.0])
-        desk_voi, visit_voi = compute_active_learning_voi_scores(df)
-        self.assertEqual(list(desk_voi), [0.0, 0.0, 0.0, 0.0])
-        self.assertEqual(list(visit_voi), [0.0, 0.0, 0.0, 0.0])
-
-    def test_active_learning_voi_scores_qbc_disagreement_and_zero_distance_decay(self):
-        from app.core.priority_scoring import (
-            calculate_restaurant_priority,
-            compute_active_learning_voi_scores,
-        )
-
-        df = pd.DataFrame([
-            # Row 0: Unrated Stage-2 with high QBC disagreement (tree=3.28, lin=1.72) in sparse borough
-            {
-                'fhrsid': '10',
-                'localauthorityname': 'Merton',
-                'latitude': 51.40,
-                'longitude': -0.19,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 2.5,
-                'tree_pred': 3.28,
-                'lin_pred': 1.72,
-                'match_score': 45,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-                'pillar_geo_specificity': 'HYPER_LOCAL_CITY',
-            },
-            # Row 1: Unrated Stage-2 with low QBC disagreement (tree=3.67, lin=3.61)
-            {
-                'fhrsid': '11',
-                'localauthorityname': 'Merton',
-                'latitude': 51.40,
-                'longitude': -0.19,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 3.64,
-                'tree_pred': 3.67,
-                'lin_pred': 3.61,
-                'match_score': 72,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-                'pillar_geo_specificity': 'GENERIC_NATIONAL',
-            },
-            # Row 2: Unrated Exploratory Visit candidate Nearby (0.5 km)
-            {
-                'fhrsid': '12',
-                'localauthorityname': 'Lewisham',
-                'latitude': 51.4212,
-                'longitude': -0.1292,
-                'distance_km': 0.5,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 4.22,
-                'tree_pred': 4.56,
-                'lin_pred': 3.89,
-                'match_score': 86,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            # Row 3: Identical Unrated Exploratory Visit candidate Far Away (25.0 km)
-            {
-                'fhrsid': '13',
-                'localauthorityname': 'Lewisham',
-                'latitude': 51.6460,
-                'longitude': -0.1292,
-                'distance_km': 25.0,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 4.22,
-                'tree_pred': 4.56,
-                'lin_pred': 3.89,
-                'match_score': 86,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            # Row 4: High-Rated Desk Confirmation candidate (desk=5.0, hybrid=3.83)
-            {
-                'fhrsid': '14',
-                'localauthorityname': 'Sutton',
-                'latitude': 51.36,
-                'longitude': -0.19,
-                'user_rating': 5.0,
-                'rating_source': 'desk',
-                'predicted_user_rating': 3.83,
-                'tree_pred': 4.06,
-                'lin_pred': 3.61,
-                'match_score': 82,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            # Row 5: Already visited restaurant -> both VoI scores must be 0.0
-            {
-                'fhrsid': '15',
-                'localauthorityname': 'Sutton',
-                'latitude': 51.36,
-                'longitude': -0.19,
-                'user_rating': 5.0,
-                'rating_source': 'visited',
-                'predicted_user_rating': 4.61,
-                'tree_pred': 4.78,
-                'lin_pred': 4.44,
-                'match_score': 90,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-        ])
-
-        desk_voi, visit_voi = compute_active_learning_voi_scores(df)
-        # High QBC disagreement beats low QBC disagreement on desk_voi_score and does not saturate at 100.0
-        self.assertGreater(desk_voi.iloc[0], desk_voi.iloc[1])
-        self.assertGreater(desk_voi.iloc[0], 60.0)
-        self.assertLess(desk_voi.iloc[0], 100.0)
-        # Low-predicted row (2.5 < 3.5) gets 0.0 visit_voi_score
-        self.assertEqual(visit_voi.iloc[0], 0.0)
-
-        # Zero distance penalty invariant: 0.5 km vs 25.0 km produces the exact same visit_voi_score
-        self.assertEqual(visit_voi.iloc[2], visit_voi.iloc[3])
-        scored = calculate_restaurant_priority(df)
-        self.assertNotAlmostEqual(scored['distance_km'].iloc[2], scored['distance_km'].iloc[3], places=1)
-        self.assertEqual(scored['visit_voi_score'].iloc[2], scored['visit_voi_score'].iloc[3])
-        self.assertGreater(scored['visit_voi_score'].iloc[2], 65.0)
-        self.assertLess(scored['visit_voi_score'].iloc[2], 100.0)
-
-        # High-rated desk confirmation candidate gets 0.0 desk_voi_score and high non-saturated visit_voi_score
-        self.assertEqual(desk_voi.iloc[4], 0.0)
-        self.assertGreaterEqual(visit_voi.iloc[4], 65.0)
-        self.assertLess(visit_voi.iloc[4], 100.0)
-
-        # Already visited row gets 0.0 on both
-        self.assertEqual(desk_voi.iloc[5], 0.0)
-        self.assertEqual(visit_voi.iloc[5], 0.0)
-
     def test_process_and_update_master_data_returns_seen_ids(self):
         master_data = {"100"}
         api_data = {
@@ -662,4 +461,74 @@ class TestPlausibleConflictScore(unittest.TestCase):
         self.assertIn("Identified 1 unique new restaurant", msg_3)
 
 
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
+def test_fetch_data_for_all_coordinates(mock_fetch):
+    # Setup mock
+    # First call returns one establishment, second call returns None (end of pagination/list)
+    mock_fetch.side_effect = [
+        {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'id': 1}]}}},
+        None
+    ]
 
+    coords = [(0.1, 51.5)]
+    results = fetch_data_for_all_coordinates(coords, max_results=10)
+
+    assert len(results) == 1
+    assert results[0]['id'] == 1
+    assert mock_fetch.call_count >= 1
+
+
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
+def test_fetch_data_for_all_coordinates_stops_at_the_page_cap(mock_fetch, _mock_time):
+    """An API that never returns a short page must not loop forever.
+
+    The only exits were a falsy response and a page shorter than max_results,
+    so an API that ignores the page parameter would page until the Cloud Run
+    job died -- sleeping a second and growing the list each time.
+    """
+    full_page = {'FHRSEstablishment': {'EstablishmentCollection': {
+        'EstablishmentDetail': [{'id': 1}, {'id': 2}]}}}
+    mock_fetch.return_value = full_page
+
+    results = fetch_data_for_all_coordinates([(0.1, 51.5)], max_results=2, max_pages=3)
+
+    assert mock_fetch.call_count == 3
+    assert len(results) == 6
+
+
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
+def test_fetch_data_for_all_coordinates_warns_when_capped(mock_fetch, _mock_time, caplog):
+    mock_fetch.return_value = {'FHRSEstablishment': {'EstablishmentCollection': {
+        'EstablishmentDetail': [{'id': 1}]}}}
+
+    fetch_data_for_all_coordinates([(0.1, 51.5)], max_results=1, max_pages=2)
+
+    assert any('page limit' in r.message.lower() for r in caplog.records)
+
+
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
+def test_page_cap_applies_per_coordinate(mock_fetch, _mock_time):
+    """One exhausted coordinate must not shorten the next one's fetch."""
+    mock_fetch.return_value = {'FHRSEstablishment': {'EstablishmentCollection': {
+        'EstablishmentDetail': [{'id': 1}]}}}
+
+    fetch_data_for_all_coordinates([(0.1, 51.5), (0.2, 52.5)], max_results=1, max_pages=2)
+
+    assert mock_fetch.call_count == 4
+
+
+@patch.object(app.services.fsa_ingest, 'time')
+@patch.object(app.services.fsa_ingest, 'fetch_api_data')
+def test_fetch_data_for_all_coordinates_propagates_api_errors(mock_fetch, _mock_time):
+    from app.services.api_client import FSAAPIError
+
+    mock_fetch.side_effect = [
+        {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'id': 1}]}}},
+        FSAAPIError("FSA API page 2 failed"),
+    ]
+
+    with pytest.raises(FSAAPIError, match="page 2 failed"):
+        fetch_data_for_all_coordinates([(0.1, 51.5)], max_results=1, max_pages=3)

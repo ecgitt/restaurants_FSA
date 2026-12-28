@@ -4,11 +4,17 @@ These are format strings executed against production. A placeholder that is
 renamed on one side only, or a stray brace in the prompt text, fails at
 `.format()` time inside a BigQuery call -- not here, where it is cheap.
 """
+
+import inspect
 import json
 import string
 import threading
 import time
-from unittest.mock import MagicMock
+import unittest
+from unittest.mock import (
+    MagicMock,
+    patch,
+)
 
 import pytest
 
@@ -253,3 +259,469 @@ class TestMergeWritesTypedColumns:
         assert 'T.in_scope IS NOT NULL' in SCRIPT_MERGE_INSIGHTS
         assert "'RESTAURANT_DINING'" in SCRIPT_MERGE_INSIGHTS
 
+
+class TestBqUtilsGeminiSelection(unittest.TestCase):
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_execute_gemini_enrichment_with_fhrsids(self, mock_client_cls):
+        """Test that passing fhrsids modifies the generated SQL correctly."""
+        mock_client = mock_client_cls.return_value
+        mock_job = MagicMock()
+        mock_client.query.return_value = mock_job
+
+        fhrsids = ['123', '456']
+        project_id = 'test-proj'
+        dataset_id = 'test-ds'
+        master_table = 'master'
+
+        # Execute with fhrsids
+        # Need to import execute_gemini_enrichment locally or ensure it is available in module scope
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        execute_gemini_enrichment(
+            project_id=project_id,
+            dataset_id=dataset_id,
+            master_table_id=master_table,
+            fhrsids=fhrsids
+        )
+
+        # Verify the first query (IDENTIFY_RECENTS)
+        call_args = mock_client.query.call_args_list[0]
+        query_executed = call_args[0][0]
+
+        self.assertIn("CAST(fhrsid AS STRING) IN ('123', '456')", query_executed)
+        self.assertNotIn("DATE_DIFF", query_executed)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_execute_gemini_enrichment_default(self, mock_client_cls):
+        """Test default behavior uses date/status filters."""
+        mock_client = mock_client_cls.return_value
+        mock_job = MagicMock()
+        mock_client.query.return_value = mock_job
+
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        execute_gemini_enrichment(
+            project_id='test-proj',
+            dataset_id='test-ds',
+            master_table_id='master',
+            days_recent=30,
+        )
+
+        call_args = mock_client.query.call_args_list[0]
+        query_executed = call_args[0][0]
+
+        self.assertIn("DATE_DIFF", query_executed)
+        self.assertNotIn("fhrsid IN", query_executed)
+
+
+class TestTheDefaultFilterAsksWhetherItIsARestaurant(unittest.TestCase):
+    """The untargeted branch picked its rows by `manual_review`, a free-text
+    column with a typo in it ('prending', 2 rows) whose dominant value is
+    'rejected' on 9,348 rows that are `in_scope = TRUE`. It answered "has a
+    human typed something here", which is not the question worth spending a
+    Gemini call on. `in_scope` answers "is this a sit-down restaurant".
+    """
+
+    def _filter(self, mock_client_cls, **kwargs):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+        mock_client = mock_client_cls.return_value
+        execute_gemini_enrichment(
+            project_id='test-proj', dataset_id='test-ds', master_table_id='master', **kwargs)
+        return mock_client.query.call_args_list[0][0][0]
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_it_no_longer_reads_manual_review(self, mock_client_cls):
+        self.assertNotIn('manual_review', self._filter(mock_client_cls))
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_a_known_cafe_is_not_profiled(self, mock_client_cls):
+        """`in_scope IS FALSE` is a decision already made, by triage or by the
+        profiler itself. Paying to re-profile it is the whole cost defect in
+        miniature. 7 of the 153 rows in the current 33-day window are these."""
+        self.assertIn('in_scope IS NOT FALSE', self._filter(mock_client_cls))
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_an_untriaged_row_is_still_profiled(self, mock_client_cls):
+        """`IS NOT FALSE`, not `IS TRUE`. Every row arrives with `in_scope`
+        NULL and stays that way until something judges it -- and profiling is
+        usually what does the judging. `IS TRUE` would mean new restaurants
+        are never profiled, which is the entire point of the pipeline."""
+        sql = self._filter(mock_client_cls)
+        self.assertNotIn('in_scope = TRUE', sql)
+        self.assertNotIn('in_scope IS TRUE', sql)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_the_date_window_still_applies(self, mock_client_cls):
+        """The scope predicate replaces the status one; it does not widen the
+        run to the whole table. 11,268 rows at once is not a filter."""
+        self.assertIn('DATE_DIFF', self._filter(mock_client_cls, days_recent=30))
+
+
+class TestGeminiEnrichmentTempTables(unittest.TestCase):
+    """The scratch tables live in the production dataset under fixed names."""
+
+    def _run(self, mock_client_cls):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+        mock_client = mock_client_cls.return_value
+        execute_gemini_enrichment(
+            project_id='test-proj', dataset_id='test-ds', master_table_id='master',
+            fhrsids=['123'],
+        )
+        return mock_client, [c[0][0] for c in mock_client.query.call_args_list]
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_temp_tables_are_unique_per_run(self, mock_client_cls):
+        """Two concurrent runs sharing `recents` would profile each other's rows.
+
+        Run B's CREATE OR REPLACE lands between run A's create and read, so A
+        pays Gemini for B's selection and merges the result over its own.
+        """
+        _, first = self._run(mock_client_cls)
+        mock_client_cls.reset_mock()
+        _, second = self._run(mock_client_cls)
+
+        self.assertNotIn('`test-proj.test-ds.recents`', first[0])
+        self.assertNotEqual(first[0], second[0])
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_temp_tables_expire(self, mock_client_cls):
+        """A run that dies between create and drop must not leak a table forever."""
+        _, queries = self._run(mock_client_cls)
+
+        self.assertIn('expiration_timestamp', queries[0])
+        self.assertIn('expiration_timestamp', queries[1])
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_temp_tables_are_dropped_after_a_successful_run(self, mock_client_cls):
+        mock_client, _ = self._run(mock_client_cls)
+
+        deleted = [c[0][0] for c in mock_client.delete_table.call_args_list]
+        self.assertEqual(len(deleted), 2)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_temp_tables_are_dropped_when_the_run_fails(self, mock_client_cls):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+        mock_client = mock_client_cls.return_value
+        mock_client.query.return_value.result.side_effect = [None, Exception("AI.GENERATE failed")]
+
+        ok = execute_gemini_enrichment(
+            project_id='test-proj', dataset_id='test-ds', master_table_id='master',
+            fhrsids=['123'],
+        )
+
+        self.assertFalse(ok)
+        self.assertTrue(mock_client.delete_table.called)
+
+
+class TestInsightConformanceCheck(unittest.TestCase):
+    """Detection, not prevention -- the Phase 3 decision (D-08).
+
+    Five pillar features read zero for the life of the model and nothing in the
+    repo said so. The check exists to make that impossible to repeat, which
+    means it has to be loud when paths go missing and harmless when it itself
+    goes wrong.
+    """
+
+    def _conformance_row(self, **overrides):
+        from app.core.pillar_schema import PILLAR_FIELDS
+        row = {'profiles': 10, 'unparseable': 0}
+        row.update({f'missing_{f.column}': 0 for f in PILLAR_FIELDS})
+        row.update(overrides)
+        return row
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_it_runs_before_the_merge_not_after(self, mock_client_cls):
+        """Checking after the merge would describe the whole accumulated column
+        rather than the profiles this run just paid for."""
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+        mock_client = mock_client_cls.return_value
+        mock_client.query.return_value.result.return_value = [self._conformance_row()]
+
+        execute_gemini_enrichment(
+            project_id='p', dataset_id='d', master_table_id='master', fhrsids=['1'],
+        )
+
+        queries = [c[0][0] for c in mock_client.query.call_args_list]
+        conformance = [i for i, q in enumerate(queries) if 'COUNTIF' in q and 'missing_' in q]
+        merges = [i for i, q in enumerate(queries) if q.strip().startswith('MERGE')]
+        self.assertTrue(conformance, "no conformance query was issued")
+        self.assertLess(conformance[0], merges[0])
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_a_failing_check_does_not_fail_the_run(self, mock_client_cls):
+        """The profiles are already paid for by this point; losing them to a
+        broken diagnostic would be a worse bug than the one it detects."""
+        from app.services.gemini_enrichment import log_insight_conformance
+        mock_client = mock_client_cls.return_value
+        mock_client.query.side_effect = Exception("conformance query exploded")
+
+        self.assertIsNone(log_insight_conformance(mock_client, 'p', 'd', 'scratch'))
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_missing_paths_are_logged_as_a_warning(self, mock_client_cls):
+        from app.services.gemini_enrichment import log_insight_conformance
+        mock_client = mock_client_cls.return_value
+        mock_client.query.return_value.result.return_value = [
+            self._conformance_row(missing_pillar_value_rating=3, unparseable=1)
+        ]
+
+        with self.assertLogs('app.services.gemini_enrichment', level='WARNING') as captured:
+            log_insight_conformance(mock_client, 'p', 'd', 'scratch')
+
+        message = "\n".join(captured.output)
+        self.assertIn('pillar_value_rating=3', message)
+        self.assertIn('unparseable=1', message)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_a_clean_run_does_not_warn(self, mock_client_cls):
+        """A check that cries wolf on every run stops being read."""
+        from app.services.gemini_enrichment import log_insight_conformance
+        mock_client = mock_client_cls.return_value
+        mock_client.query.return_value.result.return_value = [self._conformance_row()]
+
+        with self.assertLogs('app.services.gemini_enrichment', level='INFO') as captured:
+            log_insight_conformance(mock_client, 'p', 'd', 'scratch')
+
+        self.assertNotIn('WARNING', "\n".join(captured.output))
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_the_check_reads_the_scratch_table_not_the_master(self, mock_client_cls):
+        from app.services.gemini_enrichment import log_insight_conformance
+        mock_client = mock_client_cls.return_value
+        mock_client.query.return_value.result.return_value = [self._conformance_row()]
+
+        log_insight_conformance(mock_client, 'p', 'd', 'genairesults_temp_abc')
+
+        sql = mock_client.query.call_args[0][0]
+        self.assertIn('`p.d.genairesults_temp_abc`', sql)
+        self.assertNotIn('fsa_master', sql)
+
+
+class TestGeminiChunkingTimeoutsAndMergeGate(unittest.TestCase):
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_large_fhrsids_list_is_chunked_into_bounded_batches_with_progress(self, mock_client_cls):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        mock_client = mock_client_cls.return_value
+        mock_job = MagicMock()
+        mock_client.query.return_value = mock_job
+
+        progress_msgs = []
+        fhrsids = [str(i) for i in range(60)]
+        ok = execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=fhrsids,
+            batch_size=25,
+            max_concurrency=1,
+            progress_callback=progress_msgs.append,
+        )
+
+        self.assertTrue(ok)
+        # 60 rows / 25 per batch = 3 batches -> 3 start messages + 3 merge completion messages = 6 messages, and 6 temp tables dropped
+        self.assertEqual(len(progress_msgs), 6)
+        self.assertIn("batch 1/3 (25 restaurant(s), rows 1–25 of 60)", progress_msgs[0])  # noqa: RUF001
+        self.assertIn("Gemini batch 1/3 merged:", progress_msgs[1])
+        self.assertIn("batch 3/3 (10 restaurant(s), rows 51–60 of 60)", progress_msgs[4])  # noqa: RUF001
+        self.assertIn("Gemini batch 3/3 merged:", progress_msgs[5])
+        self.assertEqual(mock_client.delete_table.call_count, 6)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_stalled_gemini_query_times_out_and_cancels_bigquery_job(self, mock_client_cls):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        mock_client = mock_client_cls.return_value
+        recents_job_1 = MagicMock()
+        stalled_insights_1 = MagicMock()
+        stalled_insights_1.result.side_effect = TimeoutError("AI.GENERATE timed out after 180s")
+        recents_job_2 = MagicMock()
+        stalled_insights_2 = MagicMock()
+        stalled_insights_2.result.side_effect = TimeoutError("AI.GENERATE timed out on retry")
+        mock_client.query.side_effect = [
+            recents_job_1, stalled_insights_1,
+            recents_job_2, stalled_insights_2,
+        ]
+
+        ok = execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=['1'],
+            query_timeout=180.0,
+        )
+
+        self.assertFalse(ok)
+        recents_job_1.result.assert_called_once_with(timeout=180.0)
+        stalled_insights_1.result.assert_called_once_with(timeout=180.0)
+        stalled_insights_1.cancel.assert_called_once()
+        stalled_insights_2.cancel.assert_called_once()
+        self.assertEqual(mock_client.delete_table.call_count, 4)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_timeout_bisects_batch_and_retries_single_row_once(self, mock_client_cls):
+        """A timed-out 4-row batch splits 4 -> 2 + 2 -> (2 succeeds) and (1 fails twice + 1 succeeds)."""
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        mock_client = mock_client_cls.return_value
+
+        def make_ok_jobs():
+            conf = MagicMock()
+            conf.result.return_value = []
+            merge = MagicMock()
+            merge.num_dml_affected_rows = 1
+            return [MagicMock(), MagicMock(), conf, merge]
+
+        # Batch of 4 times out on insights
+        r4 = MagicMock()
+        t4 = MagicMock()
+        t4.result.side_effect = TimeoutError("4-row timeout")
+        # Left half (2 rows) succeeds (merge 2)
+        c2 = MagicMock()
+        c2.result.return_value = []
+        m2 = MagicMock()
+        m2.num_dml_affected_rows = 2
+        left_ok = [MagicMock(), MagicMock(), c2, m2]
+        # Right half (2 rows) times out on insights -> splits into ['2'] and ['3']
+        r2 = MagicMock()
+        t2 = MagicMock()
+        t2.result.side_effect = TimeoutError("2-row timeout")
+        # Single ['2'] times out once, then succeeds on retry
+        r_s2_a = MagicMock()
+        t_s2_a = MagicMock()
+        t_s2_a.result.side_effect = TimeoutError("single transient timeout")
+        s2_retry_ok = make_ok_jobs()
+        # Single ['3'] succeeds
+        s3_ok = make_ok_jobs()
+
+        mock_client.query.side_effect = [r4, t4, *left_ok, r2, t2, r_s2_a, t_s2_a, *s2_retry_ok, *s3_ok]
+
+        ok = execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=['0', '1', '2', '3'],
+            batch_size=4,
+            query_timeout=300.0,
+        )
+
+        self.assertTrue(ok)
+        t4.cancel.assert_called_once()
+        t2.cancel.assert_called_once()
+        t_s2_a.cancel.assert_called_once()
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_failed_batch_continues_and_respects_5_percent_gate(self, mock_client_cls):
+        """An unrecoverable single-row timeout does not abort remaining batches; 1/20 passes while 2/20 fails."""
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        def run_case(fail_count):
+            mock_client = mock_client_cls.return_value
+            mock_client.reset_mock()
+            jobs = []
+            # 20 rows, batch_size=1 -> 20 single-row batches.
+            # Failed rows fail twice (initial + 1 retry), succeeding rows take 4 queries.
+            for idx in range(20):
+                if idx < fail_count:
+                    for _ in range(2):
+                        rj = MagicMock()
+                        tj = MagicMock()
+                        tj.result.side_effect = TimeoutError(f"row {idx} timeout")
+                        jobs.extend([rj, tj])
+                else:
+                    conf = MagicMock()
+                    conf.result.return_value = []
+                    merge = MagicMock()
+                    merge.num_dml_affected_rows = 1
+                    jobs.extend([MagicMock(), MagicMock(), conf, merge])
+            mock_client.query.side_effect = jobs
+            return execute_gemini_enrichment(
+                project_id='p',
+                dataset_id='d',
+                master_table_id='t',
+                fhrsids=[str(i) for i in range(20)],
+                batch_size=1,
+                max_concurrency=1,
+            )
+
+        self.assertTrue(run_case(1))
+        self.assertFalse(run_case(2))
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_merge_shortfall_exceeding_5_percent_returns_false(self, mock_client_cls):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        mock_client = mock_client_cls.return_value
+        recents_job = MagicMock()
+        insights_job = MagicMock()
+        conformance_job = MagicMock()
+        conformance_job.result.return_value = []
+        merge_job = MagicMock()
+        # 20 targeted, only 18 merged (2 failed > 1 allowed) -> returns False
+        merge_job.num_dml_affected_rows = 18
+        mock_client.query.side_effect = [recents_job, insights_job, conformance_job, merge_job]
+
+        ok = execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=[str(i) for i in range(20)],
+            batch_size=20,
+        )
+        self.assertFalse(ok)
+
+    @patch('app.services.gemini_enrichment.bigquery.Client')
+    def test_merge_shortfall_within_5_percent_tolerance_returns_true(self, mock_client_cls):
+        from app.services.gemini_enrichment import execute_gemini_enrichment
+
+        mock_client = mock_client_cls.return_value
+        recents_job = MagicMock()
+        insights_job = MagicMock()
+        conformance_job = MagicMock()
+        conformance_job.result.return_value = []
+        merge_job = MagicMock()
+        # 20 targeted, 19 merged (1 failed <= 1 allowed) -> returns True
+        merge_job.num_dml_affected_rows = 19
+        mock_client.query.side_effect = [recents_job, insights_job, conformance_job, merge_job]
+
+        ok = execute_gemini_enrichment(
+            project_id='p',
+            dataset_id='d',
+            master_table_id='t',
+            fhrsids=[str(i) for i in range(20)],
+            batch_size=20,
+        )
+        self.assertTrue(ok)
+
+
+def test_gemini_enrichment_default_model_endpoint():
+    """Verify that execute_gemini_enrichment defaults to gemini-4-hydrogen."""
+    sig = inspect.signature(execute_gemini_enrichment)
+    assert sig.parameters["model_endpoint"].default == "gemini-4-hydrogen"
+
+
+@patch("app.services.gemini_enrichment.bigquery.Client")
+def test_gemini_enrichment_query_generates_gemini_4_hydrogen_high_endpoint(mock_client_cls):
+    """Verify gemini-4-hydrogen HIGH config, global endpoint, and grounding tools."""
+    mock_client = mock_client_cls.return_value
+    mock_job = MagicMock()
+    mock_client.query.return_value = mock_job
+
+    success = execute_gemini_enrichment(
+        project_id="test-proj",
+        dataset_id="test-dataset",
+        master_table_id="test-master",
+        fhrsids=["123"],
+    )
+    assert success is True
+    call_args_list = mock_client.query.call_args_list
+    assert len(call_args_list) >= 2
+    insights_query = call_args_list[1][0][0]
+    assert "locations/global/publishers/google/models/gemini-4-hydrogen" in insights_query
+    assert '"thinkingLevel": "HIGH"' in insights_query
+    assert '"temperature"' not in insights_query
+    assert '"topP"' not in insights_query
+    assert '"googleSearch": {}' in insights_query
+    assert '"googleMaps": {}' in insights_query

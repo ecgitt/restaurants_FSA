@@ -1,5 +1,6 @@
 import datetime
 import math
+import unittest
 
 import pandas as pd
 
@@ -25,6 +26,7 @@ def test_haversine_distance_km_zero_and_known():
     dist = haversine_distance_km(lat, lon, lat_ec1, lon_ec1)
     assert 10.0 <= dist <= 12.0
 
+
 def test_extract_outcode():
     assert extract_outcode("SW4 7UL") == "SW4"
     assert extract_outcode("SW19 6NW") == "SW19"
@@ -32,6 +34,7 @@ def test_extract_outcode():
     assert extract_outcode("EC2A3DU") == "EC2A"
     assert extract_outcode("E27DJ") == "E2"
     assert extract_outcode("WD17 1AA") == "WD17"
+
 
 def test_a_missing_postcode_is_unknown_not_sw16():
     """D4. A blank postcode used to come back as the anchor outcode itself,
@@ -42,6 +45,7 @@ def test_a_missing_postcode_is_unknown_not_sw16():
     assert extract_outcode(float("nan")) == UNKNOWN_OUTCODE
     assert extract_outcode("   ") == UNKNOWN_OUTCODE
 
+
 def test_lookup_returns_nothing_when_the_location_is_unresolvable():
     """The row path needs to tell "we know where this is" from "we do not".
     104 rows hold no postcode at all and two hold junk ('WATERLOOVI', 'NE');
@@ -49,6 +53,7 @@ def test_lookup_returns_nothing_when_the_location_is_unresolvable():
     assert lookup_outcode_coordinates("") is None
     assert lookup_outcode_coordinates("WATERLOOVI") is None
     assert lookup_outcode_coordinates("SW16 1AA") == tuple(LONDON_OUTCODE_CENTROIDS["SW16"])
+
 
 def test_get_outcode_coordinates():
     sw16_c = LONDON_OUTCODE_CENTROIDS["SW16"]
@@ -67,6 +72,7 @@ def test_get_outcode_coordinates():
 
     cr7_coords = get_outcode_coordinates("CR7 8AA")
     assert cr7_coords != sw16_c
+
 
 def test_outcode_distances_from_sw16():
     sw16_lat, sw16_lon = LONDON_OUTCODE_CENTROIDS["SW16"]
@@ -87,6 +93,7 @@ def test_outcode_distances_from_sw16():
     assert 9.0 <= dists["4"] <= 14.0
     assert dists["5"] >= 20.0
 
+
 def test_an_unknown_location_does_not_score_as_perfect_proximity():
     """The headline of D4: no postcode, no coordinates, top of the queue."""
     df = pd.DataFrame([
@@ -102,6 +109,7 @@ def test_an_unknown_location_does_not_score_as_perfect_proximity():
         # Not 0.0 km either -- the UI shows a blank, not a fabricated distance.
         assert math.isnan(row["distance_km"])
 
+
 def test_a_restaurant_we_can_place_outranks_one_we_cannot():
     """The queue-ordering consequence, stated as a comparison rather than a
     threshold: knowing where a restaurant is has to be worth something."""
@@ -116,6 +124,7 @@ def test_a_restaurant_we_can_place_outranks_one_we_cannot():
 
     assert scores["nearby"] > scores["unknown"]
 
+
 def test_an_unknown_location_still_beats_nothing():
     """...but not so far down that a row with no postcode can never be
     profiled. It keeps its staleness and scope weight; only proximity is
@@ -125,6 +134,7 @@ def test_an_unknown_location_still_beats_nothing():
     res = calculate_restaurant_priority(df)
 
     assert res.iloc[0]["priority_score"] > 0.0
+
 
 def test_calculate_restaurant_priority_unscored_nearby():
     today = datetime.date(2026, 8, 31)
@@ -157,6 +167,7 @@ def test_calculate_restaurant_priority_unscored_nearby():
     # Scope score should be 100
     assert row["priority_score"] >= 90.0
 
+
 def test_calculate_restaurant_priority_stale_rescore():
     today = datetime.date(2026, 8, 31)
     # Restaurant scored 70 days ago (first_seen 2026-06-20)
@@ -181,6 +192,7 @@ def test_calculate_restaurant_priority_stale_rescore():
     assert row["staleness_score"] == 80.0
     assert row["priority_score"] > 70.0
 
+
 def test_calculate_restaurant_priority_recent_prediction():
     today = datetime.date(2026, 8, 31)
     # Restaurant scored 2 days ago (predicted_at 2026-08-29)
@@ -204,6 +216,7 @@ def test_calculate_restaurant_priority_recent_prediction():
     # Stale score for <14 days should be 15.0
     assert row["staleness_score"] == 15.0
 
+
 def test_staleness_reads_the_profile_timestamp_not_the_json_blob():
     """`gemini_insights` (V1 text) is NULL on every row, so the old
     `insights or structured` test always fell through to the raw blob. The
@@ -224,6 +237,7 @@ def test_staleness_reads_the_profile_timestamp_not_the_json_blob():
 
     # Unstamped reads as never profiled, blob or no blob.
     assert res.iloc[0]["staleness_score"] == 100.0
+
 
 def test_a_profiled_and_predicted_row_is_not_scored_as_never_seen():
     """D-18, and the reason the switch above is not cosmetic. BigQuery NULLs
@@ -251,6 +265,7 @@ def test_a_profiled_and_predicted_row_is_not_scored_as_never_seen():
 
     assert res.iloc[0]["staleness_score"] == 40.0
 
+
 def test_a_nan_postcode_is_unknown_rather_than_the_string_nan():
     """The same NaN-is-truthy trap one component up: `row.get('postcode') or
     row.get('PostCode')` returned NaN, and `str(nan)` is `'nan'`, which the
@@ -261,6 +276,7 @@ def test_a_nan_postcode_is_unknown_rather_than_the_string_nan():
     res = calculate_restaurant_priority(df)
 
     assert res.iloc[0]["proximity_score"] == UNKNOWN_LOCATION_PROXIMITY_SCORE
+
 
 def test_calculate_restaurant_priority_out_of_scope_penalty():
     today = datetime.date(2026, 8, 31)
@@ -283,6 +299,7 @@ def test_calculate_restaurant_priority_out_of_scope_penalty():
     # Out of scope gets 0 scope score
     assert row["priority_score"] < 80.0
 
+
 def test_calculate_restaurant_priority_user_rating_penalty():
     today = datetime.date(2026, 8, 31)
     df = pd.DataFrame([{
@@ -304,6 +321,212 @@ def test_calculate_restaurant_priority_user_rating_penalty():
     row = res.iloc[0]
     assert row["priority_score"] <= 10.0
 
+
 def test_calculate_restaurant_priority_empty_df():
     res = calculate_restaurant_priority(pd.DataFrame())
     assert res.empty
+
+
+class TestPlausibleConflictScore(unittest.TestCase):
+
+    def test_high_disagreement_sit_down_scores_higher_than_aligned_sit_down(self):
+        from app.core.priority_scoring import compute_active_learning_voi_scores
+
+        df = pd.DataFrame([
+            {
+                'fhrsid': '1',
+                'match_score': 90,
+                'predicted_user_rating': 1.56,
+                'pillar_community_score': 9,
+                'maps_reviews': 15,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+            {
+                'fhrsid': '2',
+                'match_score': 80,
+                'predicted_user_rating': 5.0,
+                'pillar_community_score': 6,
+                'maps_reviews': 250,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+        ])
+        scores, _ = compute_active_learning_voi_scores(df)
+        self.assertGreater(scores.iloc[0], scores.iloc[1])
+        self.assertGreater(scores.iloc[0], 40.0)
+
+    def test_non_sit_down_and_non_restaurant_dining_are_zeroed(self):
+        from app.core.priority_scoring import (
+            compute_active_learning_voi_scores,
+        )
+
+        df = pd.DataFrame([
+            {
+                'fhrsid': '1',
+                'match_score': 95,
+                'predicted_user_rating': 1.5,
+                'pillar_is_sit_down': False,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+            {
+                'fhrsid': '2',
+                'match_score': 95,
+                'predicted_user_rating': 1.5,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'FAST_FOOD_TAKEAWAY',
+            },
+            # Unprofiled row (NULL pillar fields) must receive 0.0
+            {
+                'fhrsid': '3',
+                'match_score': None,
+                'predicted_user_rating': 1.0,
+                'tree_pred': 1.0,
+                'lin_pred': 1.0,
+                'pillar_is_sit_down': None,
+                'pillar_establishment_type': None,
+            },
+            # Stage-1 capped chain row (tree_pred == lin_pred <= 2.0) must receive 0.0
+            {
+                'fhrsid': '4',
+                'match_score': 75,
+                'predicted_user_rating': 1.75,
+                'tree_pred': 1.75,
+                'lin_pred': 1.75,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+        ])
+        scores, _ = compute_active_learning_voi_scores(df)
+        self.assertEqual(list(scores), [0.0, 0.0, 0.0, 0.0])
+        desk_voi, visit_voi = compute_active_learning_voi_scores(df)
+        self.assertEqual(list(desk_voi), [0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(list(visit_voi), [0.0, 0.0, 0.0, 0.0])
+
+    def test_active_learning_voi_scores_qbc_disagreement_and_zero_distance_decay(self):
+        from app.core.priority_scoring import (
+            calculate_restaurant_priority,
+            compute_active_learning_voi_scores,
+        )
+
+        df = pd.DataFrame([
+            # Row 0: Unrated Stage-2 with high QBC disagreement (tree=3.28, lin=1.72) in sparse borough
+            {
+                'fhrsid': '10',
+                'localauthorityname': 'Merton',
+                'latitude': 51.40,
+                'longitude': -0.19,
+                'user_rating': None,
+                'rating_source': None,
+                'predicted_user_rating': 2.5,
+                'tree_pred': 3.28,
+                'lin_pred': 1.72,
+                'match_score': 45,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_geo_specificity': 'HYPER_LOCAL_CITY',
+            },
+            # Row 1: Unrated Stage-2 with low QBC disagreement (tree=3.67, lin=3.61)
+            {
+                'fhrsid': '11',
+                'localauthorityname': 'Merton',
+                'latitude': 51.40,
+                'longitude': -0.19,
+                'user_rating': None,
+                'rating_source': None,
+                'predicted_user_rating': 3.64,
+                'tree_pred': 3.67,
+                'lin_pred': 3.61,
+                'match_score': 72,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_geo_specificity': 'GENERIC_NATIONAL',
+            },
+            # Row 2: Unrated Exploratory Visit candidate Nearby (0.5 km)
+            {
+                'fhrsid': '12',
+                'localauthorityname': 'Lewisham',
+                'latitude': 51.4212,
+                'longitude': -0.1292,
+                'distance_km': 0.5,
+                'user_rating': None,
+                'rating_source': None,
+                'predicted_user_rating': 4.22,
+                'tree_pred': 4.56,
+                'lin_pred': 3.89,
+                'match_score': 86,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+            # Row 3: Identical Unrated Exploratory Visit candidate Far Away (25.0 km)
+            {
+                'fhrsid': '13',
+                'localauthorityname': 'Lewisham',
+                'latitude': 51.6460,
+                'longitude': -0.1292,
+                'distance_km': 25.0,
+                'user_rating': None,
+                'rating_source': None,
+                'predicted_user_rating': 4.22,
+                'tree_pred': 4.56,
+                'lin_pred': 3.89,
+                'match_score': 86,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+            # Row 4: High-Rated Desk Confirmation candidate (desk=5.0, hybrid=3.83)
+            {
+                'fhrsid': '14',
+                'localauthorityname': 'Sutton',
+                'latitude': 51.36,
+                'longitude': -0.19,
+                'user_rating': 5.0,
+                'rating_source': 'desk',
+                'predicted_user_rating': 3.83,
+                'tree_pred': 4.06,
+                'lin_pred': 3.61,
+                'match_score': 82,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+            # Row 5: Already visited restaurant -> both VoI scores must be 0.0
+            {
+                'fhrsid': '15',
+                'localauthorityname': 'Sutton',
+                'latitude': 51.36,
+                'longitude': -0.19,
+                'user_rating': 5.0,
+                'rating_source': 'visited',
+                'predicted_user_rating': 4.61,
+                'tree_pred': 4.78,
+                'lin_pred': 4.44,
+                'match_score': 90,
+                'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+            },
+        ])
+
+        desk_voi, visit_voi = compute_active_learning_voi_scores(df)
+        # High QBC disagreement beats low QBC disagreement on desk_voi_score and does not saturate at 100.0
+        self.assertGreater(desk_voi.iloc[0], desk_voi.iloc[1])
+        self.assertGreater(desk_voi.iloc[0], 60.0)
+        self.assertLess(desk_voi.iloc[0], 100.0)
+        # Low-predicted row (2.5 < 3.5) gets 0.0 visit_voi_score
+        self.assertEqual(visit_voi.iloc[0], 0.0)
+
+        # Zero distance penalty invariant: 0.5 km vs 25.0 km produces the exact same visit_voi_score
+        self.assertEqual(visit_voi.iloc[2], visit_voi.iloc[3])
+        scored = calculate_restaurant_priority(df)
+        self.assertNotAlmostEqual(scored['distance_km'].iloc[2], scored['distance_km'].iloc[3], places=1)
+        self.assertEqual(scored['visit_voi_score'].iloc[2], scored['visit_voi_score'].iloc[3])
+        self.assertGreater(scored['visit_voi_score'].iloc[2], 65.0)
+        self.assertLess(scored['visit_voi_score'].iloc[2], 100.0)
+
+        # High-rated desk confirmation candidate gets 0.0 desk_voi_score and high non-saturated visit_voi_score
+        self.assertEqual(desk_voi.iloc[4], 0.0)
+        self.assertGreaterEqual(visit_voi.iloc[4], 65.0)
+        self.assertLess(visit_voi.iloc[4], 100.0)
+
+        # Already visited row gets 0.0 on both
+        self.assertEqual(desk_voi.iloc[5], 0.0)
+        self.assertEqual(visit_voi.iloc[5], 0.0)
