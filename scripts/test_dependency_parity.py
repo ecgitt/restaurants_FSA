@@ -129,6 +129,17 @@ class TestOnePythonVersion(unittest.TestCase):
             "fetch-weekly Cloud Run Job must deploy $COMMIT_SHA (retired service must stay absent).",
         )
 
+    def test_cloud_build_test_step_fails_fast(self):
+        cb = (REPO / 'cloudbuild.yaml').read_text()
+        self.assertIn("id: 'run-tests'", cb)
+        set_e_pos = cb.find('set -euo pipefail')
+        if set_e_pos == -1:
+            set_e_pos = cb.find('set -e')
+        pytest_pos = cb.find('python -m pytest')
+        self.assertNotEqual(set_e_pos, -1, 'cloudbuild.yaml run-tests step must enable set -e')
+        self.assertNotEqual(pytest_pos, -1, 'cloudbuild.yaml run-tests step must run pytest')
+        self.assertLess(set_e_pos, pytest_pos, 'set -e must appear before python -m pytest')
+
     def test_dockerfile_runs_as_non_root_appuser(self):
         dockerfile = (REPO / 'Dockerfile').read_text()
         self.assertIn('USER appuser', dockerfile)

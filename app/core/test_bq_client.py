@@ -136,24 +136,35 @@ def test_to_utc_datetime():
 
 
 def test_no_corp_google_account_references():
-    import shutil
-    import subprocess
+    import os
     from pathlib import Path
 
     repo_root = Path(__file__).resolve().parents[2]
     forbidden = ("filipegracio@" + "google.com", "filipegracio-" + "genai")
-    git_bin = shutil.which("git") or "git"
-    tracked = subprocess.check_output(  # noqa: S603
-        [git_bin, "ls-files"], cwd=repo_root, text=True
-    ).splitlines()
+    pruned_dirs = {
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        "htmlcov",
+        "node_modules",
+    }
     exts = {".py", ".md", ".sh", ".yaml", ".yml", ".json", ".toml"}
     offenders: list[str] = []
-    for rel in tracked:
-        path = repo_root / rel
-        if path.suffix not in exts or not path.is_file():
-            continue
-        content = path.read_text(encoding="utf-8", errors="ignore")
-        for token in forbidden:
-            if token in content:
-                offenders.append(f"{rel}: contains {token}")
+    scanned = 0
+    for root, dirs, files in os.walk(repo_root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in pruned_dirs)
+        for name in sorted(files):
+            path = Path(root) / name
+            if path.is_symlink() or path.suffix not in exts or not path.is_file():
+                continue
+            scanned += 1
+            content = path.read_text(encoding="utf-8", errors="ignore")
+            rel = path.relative_to(repo_root)
+            for token in forbidden:
+                if token in content:
+                    offenders.append(f"{rel}: contains {token}")
+    assert scanned >= 20, f"Expected to scan >= 20 files, scanned only {scanned}"
     assert not offenders, "Forbidden corp references found:\n" + "\n".join(offenders)
