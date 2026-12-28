@@ -132,7 +132,7 @@ def test_relisted_pair_carries_rating_and_respects_null_only_for_metadata():
             "user_rating": None,
             "rating_source": None,
             "user_rating_10pt_backup": None,
-            "in_scope": False,
+            "in_scope": None,
             "gemini_insights_structured": '{"new": true}',
             "match_score": 78,
             "maps_rating": None,
@@ -170,14 +170,55 @@ def test_relisted_pair_carries_rating_and_respects_null_only_for_metadata():
     assert second["1956432"]["match_score"] == 78
 
 
-def test_rating_conflict_newest_by_first_seen_wins():
-    # Case A: Active row has newer first_seen -> active row's rating wins
+def test_carry_over_preserves_explicit_out_of_scope_false():
+    rows = [
+        {
+            "fhrsid": "10",
+            "businessname": "Corner Shop",
+            "postcode": "SW16 1AA",
+            "first_seen": "2025-06-13",
+            "latitude": 51.427,
+            "longitude": -0.129,
+            "user_rating": 4,
+            "rating_source": "desk",
+            "in_scope": True,
+        },
+        {
+            "fhrsid": "20",
+            "businessname": "Corner Shop",
+            "postcode": "SW16 1AA",
+            "first_seen": "2026-06-13",
+            "latitude": 51.427,
+            "longitude": -0.129,
+            "user_rating": None,
+            "rating_source": None,
+            "in_scope": False,
+        },
+    ]
+    probes = {
+        "10": {"fhrsid": "10", "status_code": 404, "fsa_status": "delisted"},
+        "20": {"fhrsid": "20", "status_code": 200, "fsa_status": "active"},
+    }
+    out = {r["fhrsid"]: r for r in reconcile_in_memory(rows, probes, today="2026-10-12")}
+    assert out["20"]["user_rating"] == 4
+    assert out["20"]["rating_source"] == "desk"
+    assert out["20"]["in_scope"] is False
+
+
+def test_carry_over_never_overwrites_existing_rating_and_prefers_visited():
+    probes = {
+        "100": {"fhrsid": "100", "status_code": 404, "fsa_status": "delisted"},
+        "101": {"fhrsid": "101", "status_code": 404, "fsa_status": "delisted"},
+        "200": {"fhrsid": "200", "status_code": 200, "fsa_status": "active"},
+    }
+
+    # Case A: Active visited 5 with newer delisted desk 3 -> active stays visited 5
     rows_a = [
         {
             "fhrsid": "100",
             "businessname": "Banh Banh",
             "postcode": "SE15 4BQ",
-            "first_seen": "2025-11-04",
+            "first_seen": "2026-10-01",
             "latitude": 51.469,
             "longitude": -0.068,
             "user_rating": 3,
@@ -188,7 +229,7 @@ def test_rating_conflict_newest_by_first_seen_wins():
             "fhrsid": "200",
             "businessname": "Banh Banh",
             "postcode": "SE15 4BQ",
-            "first_seen": "2026-06-15",
+            "first_seen": "2025-06-15",
             "latitude": 51.469,
             "longitude": -0.068,
             "user_rating": 5,
@@ -196,17 +237,12 @@ def test_rating_conflict_newest_by_first_seen_wins():
             "in_scope": True,
         },
     ]
-    probes = {
-        "100": {"fhrsid": "100", "status_code": 404, "fsa_status": "delisted"},
-        "200": {"fhrsid": "200", "status_code": 200, "fsa_status": "active"},
-    }
     out_a = {r["fhrsid"]: r for r in reconcile_in_memory(rows_a, probes, today="2026-10-12")}
     assert out_a["200"]["user_rating"] == 5
     assert out_a["200"]["rating_source"] == "visited"
-    assert out_a["100"]["user_rating"] == 3  # Old value stays on retired row
+    assert out_a["100"]["user_rating"] == 3
 
-    # Case B: Delisted row has newer first_seen -> delisted row's rating wins on active row,
-    # and old value remains on delisted row
+    # Case B: Active desk 2 with newer delisted visited 6 -> active stays desk 2 (blank-only copy)
     rows_b = [
         {
             "fhrsid": "100",
@@ -232,9 +268,49 @@ def test_rating_conflict_newest_by_first_seen_wins():
         },
     ]
     out_b = {r["fhrsid"]: r for r in reconcile_in_memory(rows_b, probes, today="2026-10-12")}
-    assert out_b["200"]["user_rating"] == 6
-    assert out_b["200"]["rating_source"] == "visited"
+    assert out_b["200"]["user_rating"] == 2
+    assert out_b["200"]["rating_source"] == "desk"
     assert out_b["100"]["user_rating"] == 6
+
+    # Case C: Unrated active listing with older visited 5 and newer desk 3 -> visited 5 wins
+    rows_c = [
+        {
+            "fhrsid": "100",
+            "businessname": "Banh Banh",
+            "postcode": "SE15 4BQ",
+            "first_seen": "2025-05-01",
+            "latitude": 51.469,
+            "longitude": -0.068,
+            "user_rating": 5,
+            "rating_source": "visited",
+            "in_scope": True,
+        },
+        {
+            "fhrsid": "101",
+            "businessname": "Banh Banh",
+            "postcode": "SE15 4BQ",
+            "first_seen": "2026-08-01",
+            "latitude": 51.469,
+            "longitude": -0.068,
+            "user_rating": 3,
+            "rating_source": "desk",
+            "in_scope": True,
+        },
+        {
+            "fhrsid": "200",
+            "businessname": "Banh Banh",
+            "postcode": "SE15 4BQ",
+            "first_seen": "2026-10-01",
+            "latitude": 51.469,
+            "longitude": -0.068,
+            "user_rating": None,
+            "rating_source": None,
+            "in_scope": None,
+        },
+    ]
+    out_c = {r["fhrsid"]: r for r in reconcile_in_memory(rows_c, probes, today="2026-10-12")}
+    assert out_c["200"]["user_rating"] == 5
+    assert out_c["200"]["rating_source"] == "visited"
 
 
 def test_distance_over_100m_is_not_linked():
@@ -281,7 +357,10 @@ def test_sql_builders_enforce_liveness_and_100m_rules():
     assert "'1956432'" in link_sql
 
     carry_sql = build_carry_over_sql("proj.ds.fsa_master", new_ids=["1956432"])
-    assert "S.d_rated_first_seen > T.first_seen" in carry_sql
+    assert "COALESCE(T.user_rating, S.d_best_rated.user_rating)" in carry_sql
+    assert "COALESCE(T.in_scope, S.d_in_scope)" in carry_sql
+    assert "= 'visited'" in carry_sql
+    assert "S.d_rated_first_seen > T.first_seen" not in carry_sql
     assert "COALESCE(T.user_rating_10pt_backup, S.d_user_rating_10pt_backup)" in carry_sql
 
     non_std_sql = build_candidates_query("proj.ds.fsa_master", only_non_standard_ratings=True)

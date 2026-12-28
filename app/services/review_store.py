@@ -37,8 +37,7 @@ def _normalize_rating_sources(series: pd.Series) -> tuple[list[Any] | None, str]
     normalized: list[Any] = []
     for val in series:
         if pd.isna(val) or str(val).strip() == "":
-            normalized.append(pd.NA)
-            continue
+            return None, "Blank rating_source is not allowed (would erase stored rating_source)."
         src = str(val).strip().lower()
         if src not in {"desk", "visited"}:
             return None, f"Invalid rating_source {val!r}; expected 'desk' or 'visited'."
@@ -53,8 +52,7 @@ def _parse_validated_ratings(
     has_rated_rows = False
     for idx, val in enumerate(df["user_rating"]):
         if pd.isna(val):
-            parsed_ratings.append(pd.NA)
-            continue
+            return None, False, "Blank user_rating is not allowed (would erase stored rating)."
         if isinstance(val, bool):
             return None, False, f"Invalid user_rating {val!r}; expected integer 1 to 6."
         try:
@@ -68,6 +66,45 @@ def _parse_validated_ratings(
         if "rating_source" not in df.columns or pd.isna(df["rating_source"].iloc[idx]):
             return None, False, "rating_source ('desk' or 'visited') is required whenever user_rating is set."
     return parsed_ratings, has_rated_rows, ""
+
+
+def _normalize_in_scope_column(series: pd.Series) -> tuple[pd.Series | None, str]:
+    normalized = pd.Series(
+        [_normalize_optional_bool(val) for val in series],
+        index=series.index,
+        dtype="boolean",
+    )
+    if normalized.isna().any():
+        return None, "Blank in_scope is not allowed (would erase stored in_scope)."
+    return normalized, ""
+
+
+def _apply_validated_ratings(
+    df: pd.DataFrame, updatable_cols: list[str]
+) -> str:
+    parsed_ratings, has_rated_rows, err_msg = _parse_validated_ratings(df)
+    if parsed_ratings is None:
+        return err_msg
+    df["user_rating"] = pd.Series(parsed_ratings, index=df.index, dtype="Int64")
+    if not has_rated_rows:
+        return ""
+    if "in_scope" not in df.columns:
+        df["in_scope"] = pd.Series(
+            [True if pd.notna(r) else pd.NA for r in df["user_rating"]],
+            index=df.index,
+            dtype="boolean",
+        )
+        updatable_cols.append("in_scope")
+    else:
+        df["in_scope"] = pd.Series(
+            [
+                True if (pd.notna(r) and pd.isna(s)) else s
+                for r, s in zip(df["user_rating"], df["in_scope"], strict=True)
+            ],
+            index=df.index,
+            dtype="boolean",
+        )
+    return ""
 
 
 def _validate_and_prepare_review_updates(
@@ -100,34 +137,15 @@ def _validate_and_prepare_review_updates(
         df["rating_source"] = normalized_sources
 
     if "in_scope" in df.columns:
-        df["in_scope"] = pd.Series(
-            [_normalize_optional_bool(val) for val in df["in_scope"]],
-            index=df.index,
-            dtype="boolean",
-        )
+        normalized_scope, err_msg = _normalize_in_scope_column(df["in_scope"])
+        if normalized_scope is None:
+            return None, None, err_msg
+        df["in_scope"] = normalized_scope
 
     if "user_rating" in df.columns:
-        parsed_ratings, has_rated_rows, err_msg = _parse_validated_ratings(df)
-        if parsed_ratings is None:
+        err_msg = _apply_validated_ratings(df, updatable_cols)
+        if err_msg:
             return None, None, err_msg
-        df["user_rating"] = pd.Series(parsed_ratings, index=df.index, dtype="Int64")
-        if has_rated_rows:
-            if "in_scope" not in df.columns:
-                df["in_scope"] = pd.Series(
-                    [True if pd.notna(r) else pd.NA for r in df["user_rating"]],
-                    index=df.index,
-                    dtype="boolean",
-                )
-                updatable_cols.append("in_scope")
-            else:
-                df["in_scope"] = pd.Series(
-                    [
-                        True if (pd.notna(r) and pd.isna(s)) else s
-                        for r, s in zip(df["user_rating"], df["in_scope"], strict=True)
-                    ],
-                    index=df.index,
-                    dtype="boolean",
-                )
 
     ordered_cols = [c for c in ["user_rating", "in_scope", "rating_source"] if c in updatable_cols]
     return df, ordered_cols, ""
@@ -177,7 +195,14 @@ def bulk_update_reviews(
         )
         job = bq_client.query(query)
         wait_for_job(job, timeout=GEMINI_BQ_TIMEOUT_SECONDS)
-        return True, f"{job.num_dml_affected_rows} rows updated."
+        affected = job.num_dml_affected_rows
+        expected = len(df_clean)
+        if not isinstance(affected, int) or affected < expected:
+            return (
+                False,
+                f"Updated only {affected} of {expected} requested row(s); check that every fhrsid exists.",
+            )
+        return True, f"{affected} rows updated."
     except Exception as e:
         logger.error("Error during bulk update: %s", e)
         return False, f"Error executing update: {e}"

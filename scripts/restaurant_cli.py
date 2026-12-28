@@ -87,10 +87,10 @@ def _lookup_active_fhrsid_by_name(
     dataset_id: str,
     table_id: str,
     name_query: str,
-) -> tuple[str | None, list[dict[str, Any]]]:
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     table_ref = f"{project_id}.{dataset_id}.{table_id}"
     sql = f"""
-    SELECT fhrsid, businessname, postcode, localauthorityname
+    SELECT fhrsid, businessname, postcode, localauthorityname, fsa_status, user_rating, rating_source
     FROM `{table_ref}`
     WHERE fsa_status IS DISTINCT FROM 'delisted'
       AND LOWER(businessname) LIKE LOWER(@pattern)
@@ -104,17 +104,37 @@ def _lookup_active_fhrsid_by_name(
     )
     rows = [dict(r) for r in wait_for_job(client.query(sql, job_config=job_config), timeout=30.0)]
     if len(rows) == 1:
-        return str(rows[0]["fhrsid"]), rows
+        return rows[0], rows
     return None, rows
 
 
+def _lookup_restaurant_by_fhrsid(
+    client: bigquery.Client,
+    project_id: str,
+    dataset_id: str,
+    table_id: str,
+    fhrsid: str,
+) -> dict[str, Any] | None:
+    table_ref = f"{project_id}.{dataset_id}.{table_id}"
+    sql = f"""
+    SELECT fhrsid, businessname, postcode, localauthorityname, fsa_status, user_rating, rating_source
+    FROM `{table_ref}`
+    WHERE fhrsid = @fhrsid
+    LIMIT 1
+    """  # noqa: S608
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[bigquery.ScalarQueryParameter("fhrsid", "STRING", fhrsid.strip())]
+    )
+    rows = [dict(r) for r in wait_for_job(client.query(sql, job_config=job_config), timeout=30.0)]
+    return rows[0] if rows else None
+
+
 def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
-    fhrsid = args.fhrsid
     if args.name:
-        resolved, matches = _lookup_active_fhrsid_by_name(
+        target, matches = _lookup_active_fhrsid_by_name(
             client, args.project, args.dataset, args.table, args.name
         )
-        if not resolved:
+        if not target:
             msg = (
                 f"No active restaurant matched {args.name!r}."
                 if not matches
@@ -126,10 +146,19 @@ def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
             ]
             _emit({"ok": False, "error": msg, "matches": matches}, args.json, "\n".join(lines))
             return 1
-        fhrsid = resolved
+        fhrsid = str(target["fhrsid"]).strip()
+    else:
+        fhrsid = str(args.fhrsid).strip()
+        target = _lookup_restaurant_by_fhrsid(
+            client, args.project, args.dataset, args.table, fhrsid
+        )
+        if not target:
+            msg = f"No restaurant found with fhrsid {fhrsid!r}."
+            _emit({"ok": False, "fhrsid": fhrsid, "error": msg}, args.json, msg)
+            return 1
 
     row: dict[str, Any] = {
-        "fhrsid": str(fhrsid).strip(),
+        "fhrsid": fhrsid,
         "user_rating": args.rating,
         "rating_source": args.source,
     }
@@ -139,14 +168,29 @@ def _cmd_rate(args: argparse.Namespace, client: bigquery.Client) -> int:
     ok, msg = bulk_update_reviews(
         args.project, args.dataset, args.table, pd.DataFrame([row]), client=client
     )
+    old_rating = target.get("user_rating")
+    old_source = target.get("rating_source")
+    businessname = target.get("businessname")
+    postcode = target.get("postcode")
+    fsa_status = target.get("fsa_status") or "active"
     payload = {
         "ok": ok,
-        "fhrsid": row["fhrsid"],
+        "fhrsid": fhrsid,
+        "businessname": businessname,
+        "postcode": postcode,
+        "fsa_status": fsa_status,
+        "old_rating": old_rating,
+        "old_source": old_source,
         "user_rating": args.rating,
         "rating_source": args.source,
         "message": msg,
     }
-    _emit(payload, args.json, f"rate {row['fhrsid']}: {msg}")
+    old_display = f"{old_rating} ({old_source})" if old_rating is not None else "unrated"
+    text = (
+        f"rate {fhrsid} | {businessname} ({postcode or 'n/a'}, {fsa_status}) | "
+        f"rating: {old_display} -> {args.rating} ({args.source}) | {msg}"
+    )
+    _emit(payload, args.json, text)
     return 0 if ok else 1
 
 

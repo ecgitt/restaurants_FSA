@@ -17,7 +17,7 @@ class TestFetchWeekly(unittest.TestCase):
             {'latitude': 52.5, 'longitude': -0.2, 'max_results': 100}
         ]
 
-        fetch_weekly.main()
+        fetch_weekly.main(allow_local=True)
 
         # Verify run_sync_for_config called twice
         self.assertEqual(mock_run_sync.call_count, 2)
@@ -37,7 +37,7 @@ class TestFetchWeekly(unittest.TestCase):
         mock_run_sync.side_effect = [Exception("Test Error"), None]
 
         with self.assertRaises(SystemExit):
-            fetch_weekly.main()
+            fetch_weekly.main(allow_local=True)
 
         # Verify run_sync_for_config called twice
         self.assertEqual(mock_run_sync.call_count, 2)
@@ -129,7 +129,7 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
         mock_run_sync.side_effect = Exception("credentials expired")
 
         with self.assertRaises(SystemExit) as ctx:
-            fetch_weekly.main()
+            fetch_weekly.main(allow_local=True)
 
         self.assertNotEqual(ctx.exception.code, 0)
 
@@ -146,7 +146,7 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
         mock_run_sync.side_effect = [Exception("boom"), None, Exception("boom")]
 
         with self.assertRaises(SystemExit) as ctx:
-            fetch_weekly.main()
+            fetch_weekly.main(allow_local=True)
 
         self.assertIn('2', str(ctx.exception))
         self.assertIn('3', str(ctx.exception))
@@ -158,7 +158,7 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
         mock_get_config.return_value = [{'latitude': 51.5, 'longitude': -0.1}]
         mock_run_sync.return_value = None
 
-        fetch_weekly.main()  # must not raise
+        fetch_weekly.main(allow_local=True)  # must not raise
 
     @patch('app.cron.fetch_weekly.get_config_params')
     def test_an_unreadable_config_table_fails_the_job(self, mock_get_config):
@@ -167,7 +167,7 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
         mock_get_config.side_effect = Exception("403 insufficient authentication scopes")
 
         with self.assertRaises(SystemExit) as ctx:
-            fetch_weekly.main()
+            fetch_weekly.main(allow_local=True)
 
         self.assertNotEqual(ctx.exception.code, 0)
 
@@ -178,9 +178,30 @@ class TestTheJobReportsItsOwnFailure(unittest.TestCase):
         paused, and a paused job that pages every week would just get muted."""
         mock_get_config.return_value = []
 
-        fetch_weekly.main()  # must not raise
+        fetch_weekly.main(allow_local=True)  # must not raise
 
         mock_run_sync.assert_not_called()
+
+    @patch.dict('os.environ', {}, clear=True)
+    @patch('app.cron.fetch_weekly.get_config_params')
+    def test_main_refuses_to_run_outside_cloud_run_without_flag(self, mock_get_config):
+        for args in (None, []):
+            with self.assertRaises(SystemExit) as ctx:
+                fetch_weekly.main(args)
+            self.assertIn('--allow-local', str(ctx.exception))
+        mock_get_config.assert_not_called()
+
+    @patch.dict('os.environ', {}, clear=True)
+    @patch('app.cron.fetch_weekly.get_config_params', return_value=[])
+    def test_main_allows_local_run_with_explicit_flag(self, mock_get_config):
+        fetch_weekly.main(['--allow-local'])
+        mock_get_config.assert_called_once()
+
+    @patch.dict('os.environ', {'CLOUD_RUN_JOB': 'fetch-weekly'}, clear=True)
+    @patch('app.cron.fetch_weekly.get_config_params', return_value=[])
+    def test_main_runs_inside_cloud_run_without_flag(self, mock_get_config):
+        fetch_weekly.main([])
+        mock_get_config.assert_called_once()
 
     @patch('app.cron.fetch_weekly.fetch_data_for_all_coordinates')
     @patch('app.cron.fetch_weekly.load_fhrsids_from_bq')
@@ -294,7 +315,7 @@ class TestLivenessInWeeklyCron(unittest.TestCase):
         mock_candidates.assert_called_once()
         mock_mark_delisted.assert_called_once()
         self.assertEqual(mock_mark_delisted.call_args.args[:4], ('p', 'd', 't', ['1599285']))
-        mock_link.assert_called_once_with('p', 'd', 't', new_ids=['1906200'])
+        mock_link.assert_called_once_with('p', 'd', 't', new_ids=None)
 
     def test_compute_area_bbox_returns_lat_lon_bounds(self):
         bbox = fetch_weekly.compute_area_bbox(51.5074, -0.1278, radius_km=5.0)
@@ -340,13 +361,14 @@ class TestLivenessInWeeklyCron(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch_weekly.run_sync_for_config(bad_cfg)
 
+    @patch('app.cron.fetch_weekly.link_superseded', return_value=0)
     @patch('app.cron.fetch_weekly.candidates_for_liveness_check', return_value=[])
     @patch('app.cron.fetch_weekly.touch_seen_fhrsids', return_value=1)
     @patch('app.cron.fetch_weekly.process_and_update_master_data')
     @patch('app.cron.fetch_weekly.load_fhrsids_from_bq')
     @patch('app.cron.fetch_weekly.fetch_data_for_all_coordinates')
     def test_weekly_cron_passes_geocode_coordinates_into_rating_updates(
-        self, mock_fetch, mock_load, mock_process, mock_touch, mock_candidates
+        self, mock_fetch, mock_load, mock_process, mock_touch, mock_candidates, mock_link
     ):
         mock_fetch.return_value = [
             {
@@ -372,6 +394,7 @@ class TestLivenessInWeeklyCron(unittest.TestCase):
         rating_updates = mock_touch.call_args.kwargs['rating_updates']
         self.assertAlmostEqual(rating_updates['150858']['latitude'], 51.4184)
         self.assertAlmostEqual(rating_updates['150858']['longitude'], -0.0830)
+        mock_link.assert_called_once_with('p', 'd', 't', new_ids=None)
 
 
 

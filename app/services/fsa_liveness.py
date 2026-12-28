@@ -352,21 +352,23 @@ def _is_field_empty(col: str, val: Any) -> bool:
     return val is None or (col == "gemini_insights_structured" and str(val).strip() == "")
 
 
+def _rated_sort_key(row: dict[str, Any]) -> tuple[int, str, int, str]:
+    is_visited = 1 if str(row.get("rating_source") or "").strip().lower() == "visited" else 0
+    return (is_visited, *_row_sort_key(row))
+
+
 def _carry_over_single_target(a_row: dict[str, Any], d_list: list[dict[str, Any]]) -> None:
     d_sorted = sorted(d_list, key=_row_sort_key, reverse=True)
-    rated_d = [d for d in d_sorted if d.get("user_rating") is not None]
-    if rated_d:
+    rated_d = sorted(
+        [d for d in d_list if d.get("user_rating") is not None],
+        key=_rated_sort_key,
+        reverse=True,
+    )
+    if a_row.get("user_rating") is None and rated_d:
         best_d = rated_d[0]
-        should_copy = a_row.get("user_rating") is None or (
-            str(best_d.get("first_seen") or "") > str(a_row.get("first_seen") or "")
-        )
-        if should_copy:
-            was_unrated = a_row.get("user_rating") is None
-            a_row["user_rating"] = best_d["user_rating"]
-            if best_d.get("rating_source") is not None:
-                a_row["rating_source"] = best_d["rating_source"]
-            if was_unrated and best_d.get("in_scope") is True:
-                a_row["in_scope"] = True
+        a_row["user_rating"] = best_d["user_rating"]
+        if best_d.get("rating_source") is not None:
+            a_row["rating_source"] = best_d["rating_source"]
 
     if a_row.get("in_scope") is None:
         for d in d_sorted:
@@ -558,28 +560,13 @@ def build_carry_over_sql(bq_path: str, new_ids: Sequence[str] | None = None) -> 
 
     agg_exprs: list[str] = []
     set_exprs: list[str] = [
-        """user_rating = CASE
-          WHEN T.user_rating IS NULL AND S.d_user_rating IS NOT NULL THEN S.d_user_rating
-          WHEN T.user_rating IS NOT NULL AND S.d_user_rating IS NOT NULL
-               AND S.d_rated_first_seen IS NOT NULL
-               AND (T.first_seen IS NULL OR S.d_rated_first_seen > T.first_seen)
-          THEN S.d_user_rating
-          ELSE T.user_rating
-        END""",
-        """rating_source = CASE
-          WHEN T.user_rating IS NULL AND S.d_user_rating IS NOT NULL
-          THEN COALESCE(S.d_rating_source, T.rating_source)
-          WHEN T.user_rating IS NOT NULL AND S.d_user_rating IS NOT NULL
-               AND S.d_rated_first_seen IS NOT NULL
-               AND (T.first_seen IS NULL OR S.d_rated_first_seen > T.first_seen)
-          THEN COALESCE(S.d_rating_source, T.rating_source)
-          ELSE COALESCE(T.rating_source, S.d_rating_source)
-        END""",
-        """in_scope = CASE
-          WHEN T.user_rating IS NULL AND S.d_user_rating IS NOT NULL AND S.d_rated_in_scope IS TRUE
-          THEN TRUE
-          ELSE COALESCE(T.in_scope, S.d_in_scope)
-        END""",
+        "user_rating = COALESCE(T.user_rating, S.d_best_rated.user_rating)",
+        """rating_source = IF(
+          T.user_rating IS NULL AND S.d_best_rated.user_rating IS NOT NULL,
+          COALESCE(S.d_best_rated.rating_source, T.rating_source),
+          T.rating_source
+        )""",
+        "in_scope = COALESCE(T.in_scope, S.d_in_scope)",
     ]
 
     for col in CARRY_OVER_NULL_ONLY_COLUMNS:
@@ -607,25 +594,18 @@ def build_carry_over_sql(bq_path: str, new_ids: Sequence[str] | None = None) -> 
       SELECT
         D.superseded_by AS active_fhrsid,
         ARRAY_AGG(
-          D.user_rating IGNORE NULLS
-          ORDER BY D.first_seen DESC, SAFE_CAST(D.fhrsid AS INT64) DESC, D.fhrsid DESC
+          IF(
+            D.user_rating IS NOT NULL,
+            STRUCT(D.user_rating AS user_rating, D.rating_source AS rating_source),
+            NULL
+          ) IGNORE NULLS
+          ORDER BY
+            IF(LOWER(TRIM(COALESCE(D.rating_source, ''))) = 'visited', 1, 0) DESC,
+            D.first_seen DESC,
+            SAFE_CAST(D.fhrsid AS INT64) DESC,
+            D.fhrsid DESC
           LIMIT 1
-        )[SAFE_OFFSET(0)] AS d_user_rating,
-        ARRAY_AGG(
-          IF(D.user_rating IS NOT NULL, D.rating_source, NULL) IGNORE NULLS
-          ORDER BY D.first_seen DESC, SAFE_CAST(D.fhrsid AS INT64) DESC, D.fhrsid DESC
-          LIMIT 1
-        )[SAFE_OFFSET(0)] AS d_rating_source,
-        ARRAY_AGG(
-          IF(D.user_rating IS NOT NULL, D.first_seen, NULL) IGNORE NULLS
-          ORDER BY D.first_seen DESC, SAFE_CAST(D.fhrsid AS INT64) DESC, D.fhrsid DESC
-          LIMIT 1
-        )[SAFE_OFFSET(0)] AS d_rated_first_seen,
-        ARRAY_AGG(
-          IF(D.user_rating IS NOT NULL, D.in_scope, NULL) IGNORE NULLS
-          ORDER BY D.first_seen DESC, SAFE_CAST(D.fhrsid AS INT64) DESC, D.fhrsid DESC
-          LIMIT 1
-        )[SAFE_OFFSET(0)] AS d_rated_in_scope,
+        )[SAFE_OFFSET(0)] AS d_best_rated,
         ARRAY_AGG(
           D.in_scope IGNORE NULLS
           ORDER BY D.first_seen DESC, SAFE_CAST(D.fhrsid AS INT64) DESC, D.fhrsid DESC

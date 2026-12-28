@@ -96,7 +96,7 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
         self.assertIn("longitude = COALESCE(T.longitude, S.longitude)", sql)
 
     @patch('app.services.fsa_liveness.bigquery.Client')
-    def test_link_superseded_enforces_delisted_to_active_100m_and_newest_rating_wins(self, mock_client_cls):
+    def test_link_superseded_enforces_delisted_to_active_100m_and_blank_only_visited_first(self, mock_client_cls):
         from app.services.fsa_liveness import link_superseded
 
         mock_client = mock_client_cls.return_value
@@ -117,9 +117,10 @@ class TestFsaLivenessBqUtils(unittest.TestCase):
         self.assertIn("A.fsa_status = 'active'", link_sql)
         self.assertIn("ST_DISTANCE", link_sql)
         self.assertIn("<= 100.0", link_sql)
-        self.assertIn("user_rating = CASE", carry_sql)
-        self.assertIn("S.d_rated_first_seen > T.first_seen", carry_sql)
+        self.assertIn("COALESCE(T.user_rating, S.d_best_rated.user_rating)", carry_sql)
+        self.assertIn("= 'visited'", carry_sql)
         self.assertIn("COALESCE(T.in_scope, S.d_in_scope)", carry_sql)
+        self.assertNotIn("S.d_rated_first_seen > T.first_seen", carry_sql)
 
     @patch('app.services.bq_ingest.bigquery.Client')
     def test_load_filtered_data_from_bq_excludes_delisted_by_default_and_includes_when_requested(self, mock_client_cls):

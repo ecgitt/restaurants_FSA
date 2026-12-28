@@ -1,10 +1,13 @@
 """Weekly Cloud Run Job ingesting UK FSA establishments and reconciling liveness."""
 from __future__ import annotations
 
+import argparse
 import datetime
 import logging
 import math
 import os
+import sys
+from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
@@ -201,11 +204,6 @@ def run_sync_for_config(config: dict) -> None:
     new_restaurants, seen_ids, summary_msg = _unpack_process_result(proc_res, all_api_establishments)
     logger.info("Process summary: %s", summary_msg)
 
-    new_ids = [
-        str(r.get("FHRSID") or r.get("fhrsid"))
-        for r in new_restaurants
-        if (r.get("FHRSID") or r.get("fhrsid")) is not None
-    ]
     _append_new_records(new_restaurants, project_id, dataset_id, table_id)
 
     if not seen_ids:
@@ -219,16 +217,35 @@ def run_sync_for_config(config: dict) -> None:
     logger.info("Touched last_seen=%s on %d active establishments.", today_str, touched)
 
     radius_km = float(config.get("radius") or 5.0)
-    newly_delisted = _reconcile_unseen_liveness(
+    _reconcile_unseen_liveness(
         project_id, dataset_id, table_id, float(lat), float(lon), radius_km, today_str
     )
-    if new_ids or newly_delisted:
-        linked = link_superseded(project_id, dataset_id, table_id, new_ids=new_ids or None)
-        logger.info("Linked %d superseded establishment(s) to active successors.", linked)
+    linked = link_superseded(project_id, dataset_id, table_id, new_ids=None)
+    logger.info("Linked %d superseded establishment(s) to active successors.", linked)
 
 
-def main() -> None:
+def _is_cloud_run_runtime() -> bool:
+    return bool(os.environ.get("CLOUD_RUN_JOB") or os.environ.get("K_SERVICE"))
+
+
+def main(argv: Sequence[str] | None = None, *, allow_local: bool = False) -> None:
     """Run every configured search area and fail loudly on any search area error."""
+    if argv is not None:
+        parser = argparse.ArgumentParser(description="Weekly FSA establishment fetch and liveness sync.")
+        parser.add_argument(
+            "--allow-local",
+            action="store_true",
+            help="Explicitly allow running outside Cloud Run.",
+        )
+        args = parser.parse_args(argv)
+        allow_local = allow_local or bool(args.allow_local)
+
+    if not (_is_cloud_run_runtime() or allow_local):
+        raise SystemExit(
+            "Weekly fetch refused outside Cloud Run (CLOUD_RUN_JOB / K_SERVICE not set). "
+            "Pass --allow-local to run manually from a workstation."
+        )
+
     logger.info("Starting Weekly Fetch Job")
     try:
         configs = get_config_params()
@@ -258,4 +275,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

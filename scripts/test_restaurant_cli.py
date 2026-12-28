@@ -25,6 +25,17 @@ def test_non_altostrat_account_is_rejected():
 
 def test_rate_by_fhrsid_calls_bulk_update_reviews(capsys):
     mock_client = _base_patch()
+    mock_client.query.return_value.result.return_value = [
+        {
+            "fhrsid": "12345",
+            "businessname": "Sample Kitchen",
+            "postcode": "SE5 8TR",
+            "localauthorityname": "Southwark",
+            "fsa_status": "active",
+            "user_rating": 4,
+            "rating_source": "desk",
+        }
+    ]
     with (
         patch("scripts.restaurant_cli.make_bq_client", return_value=mock_client),
         patch(
@@ -40,7 +51,57 @@ def test_rate_by_fhrsid_calls_bulk_update_reviews(capsys):
     assert list(df["fhrsid"]) == ["12345"]
     assert int(df["user_rating"].iloc[0]) == 5
     assert df["rating_source"].iloc[0] == "visited"
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["businessname"] == "Sample Kitchen"
+    assert out["old_rating"] == 4
+    assert out["old_source"] == "desk"
+    assert out["user_rating"] == 5
+
+
+def test_rate_by_unknown_fhrsid_fails_without_writing(capsys):
+    mock_client = _base_patch()
+    mock_client.query.return_value.result.return_value = []
+    with (
+        patch("scripts.restaurant_cli.make_bq_client", return_value=mock_client),
+        patch("scripts.restaurant_cli.bulk_update_reviews") as mock_bulk,
+    ):
+        rc = restaurant_cli.main(
+            ["--json", "rate", "--fhrsid", "999999", "--rating", "5", "--source", "visited"]
+        )
+
+    assert rc == 1
+    mock_bulk.assert_not_called()
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_rate_by_name_shows_old_and_new_rating(capsys):
+    mock_client = _base_patch()
+    mock_client.query.return_value.result.return_value = [
+        {
+            "fhrsid": "12345",
+            "businessname": "Silk road",
+            "postcode": "SE5 8TR",
+            "localauthorityname": "Southwark",
+            "fsa_status": "active",
+            "user_rating": 4,
+            "rating_source": "visited",
+        }
+    ]
+    with (
+        patch("scripts.restaurant_cli.make_bq_client", return_value=mock_client),
+        patch(
+            "scripts.restaurant_cli.bulk_update_reviews", return_value=(True, "1 rows updated.")
+        ),
+    ):
+        rc = restaurant_cli.main(
+            ["rate", "--name", "Silk road", "--rating", "5", "--source", "visited"]
+        )
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Silk road" in out
+    assert "4 (visited) -> 5 (visited)" in out
 
 
 def test_rate_by_ambiguous_name_exits_nonzero_with_matches(capsys):

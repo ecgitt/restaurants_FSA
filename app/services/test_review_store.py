@@ -139,3 +139,34 @@ class TestBulkUpdateReviews(unittest.TestCase):
         self.assertTrue(success)
         df_passed = mock_write.call_args.args[0]
         self.assertEqual(list(df_passed['in_scope']), [False])
+
+    @patch('app.services.review_store.write_to_bigquery')
+    def test_bulk_update_reviews_rejects_blank_values_in_batch(self, mock_write):
+        from app.services.review_store import bulk_update_reviews
+
+        for bad_df in [
+            pd.DataFrame({'fhrsid': ['1', '2'], 'user_rating': [5, None], 'rating_source': ['visited', 'visited']}),
+            pd.DataFrame({'fhrsid': ['1', '2'], 'user_rating': [5, 4], 'rating_source': ['visited', '']}),
+            pd.DataFrame({'fhrsid': ['1', '2'], 'user_rating': [5, 4], 'rating_source': ['visited', None]}),
+            pd.DataFrame({'fhrsid': ['1', '2'], 'in_scope': [True, None]}),
+        ]:
+            success, msg = bulk_update_reviews('p', 'd', 't', bad_df)
+            self.assertFalse(success, msg)
+        mock_write.assert_not_called()
+
+    @patch('app.services.review_store.bigquery.Client')
+    @patch('app.services.review_store.write_to_bigquery', return_value=True)
+    def test_bulk_update_reviews_fails_on_zero_or_partial_row_updates(self, mock_write, mock_client_cls):
+        from app.services.review_store import bulk_update_reviews
+
+        mock_client = mock_client_cls.return_value
+        for affected in (0, 1, None):
+            mock_client.query.return_value.num_dml_affected_rows = affected
+            df_update = pd.DataFrame({
+                'fhrsid': ['1', '2'],
+                'user_rating': [5, 4],
+                'rating_source': ['visited', 'desk'],
+            })
+            success, msg = bulk_update_reviews('p', 'd', 't', df_update)
+            self.assertFalse(success, f"expected failure for affected={affected}")
+            self.assertIn('2', msg)
