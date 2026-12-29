@@ -210,25 +210,268 @@ def _scope_score(in_scope: Any) -> float:
     return 50.0
 
 
+_BRAND_STRIP_RE = re.compile(
+    r"\([^)]*\)|\b(at|in)\s+the\b.*|\b(ltd|limited|plc|uk|llp|inc|restaurant|restaurants|cafe|deli|bombay|soho|victoria|waterloo|kingston|battersea)\b"
+)
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
+
+_VOI_NUMERIC_COLUMNS: tuple[str, ...] = (
+    "match_score",
+    "maps_rating",
+    "log_maps_reviews",
+    "price_level",
+    "enclave_vs_hype_ratio",
+    "pillar_value_rating",
+    "pillar_community_score",
+    "pillar_linguistic_score",
+    "pillar_culinary_score",
+    "pillar_dining_pace",
+    "pillar_cooking_quality",
+    "pillar_anti_hype",
+)
+
+VOI_MIN_PRED = 3.0
+VOI_FIXED_VISIT_COST = 0.75
+VOI_RIDGE_LAMBDA = 15.0
+VOI_MAPS_EB_PRIOR_REVIEWS = 15.0
+VOI_MAPS_LOG_FLOOR_REVIEWS = 20.0
+VOI_MAPS_FULL_WEIGHT_REVIEWS = 25.0
+VOI_MISSING_MAPS_MULT = 0.20
+
+
+def _normalized_brand_key_py(name: Any, fhrsid: Any, idx: int) -> str:
+    raw = "" if (name is None or (not isinstance(name, str) and pd.isna(name))) else str(name).strip().lower()
+    stripped = _NON_ALNUM_RE.sub("", _BRAND_STRIP_RE.sub("", raw))
+    fallback = _NON_ALNUM_RE.sub("", raw)
+    key = stripped or fallback
+    if key:
+        return key
+    fid = "" if (fhrsid is None or (not isinstance(fhrsid, str) and pd.isna(fhrsid))) else str(fhrsid).strip()
+    return f"__fhrsid_{fid}" if fid else f"__row_{idx}"
+
+
+def _hill_scale_0_100(raw: np.ndarray, eligible: np.ndarray, half_point: float) -> np.ndarray:
+    """Smooth, non-saturating 0-100 Hill scaling (capped at 99.9)."""
+    if half_point <= 1e-12:
+        return np.zeros(len(raw), dtype=float)
+    r = np.maximum(0.0, np.nan_to_num(raw, nan=0.0, posinf=0.0, neginf=0.0))
+    scaled = np.clip((100.0 * r) / (r + half_point), 0.0, 99.9)
+    out = np.where(eligible & (r > 0.0), _round_like_python(scaled, 1), 0.0)
+    return out
+
+
+def _finite_numeric(series: pd.Series) -> np.ndarray:
+    arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+    return np.where(np.isfinite(arr), arr, np.nan)
+
+
+def _voi_numeric_source(
+    df: pd.DataFrame,
+    col: str,
+    mr_shrunk: np.ndarray,
+    log_rev_floored: np.ndarray,
+    enclave_floored: np.ndarray,
+) -> np.ndarray | None:
+    if col == "maps_rating":
+        return mr_shrunk if "maps_rating" in df.columns else None
+    if col == "log_maps_reviews":
+        return log_rev_floored if "maps_reviews" in df.columns else None
+    if col == "enclave_vs_hype_ratio":
+        ok = "maps_reviews" in df.columns and "pillar_community_score" in df.columns
+        return enclave_floored if ok else None
+    if col not in df.columns:
+        return None
+    return _finite_numeric(df[col])
+
+
+def _standardize_voi_column(
+    raw_col: np.ndarray,
+    is_visited_s2: np.ndarray,
+    is_stage2: np.ndarray,
+) -> np.ndarray | None:
+    clean = np.where(np.isfinite(raw_col), raw_col, np.nan)
+    s2_vals = clean[is_stage2]
+    finite_s2 = s2_vals[np.isfinite(s2_vals)]
+    if len(finite_s2) < 2 or float(np.std(finite_s2)) < 1e-8:
+        return None
+    vis_vals = clean[is_visited_s2]
+    finite_vis = vis_vals[np.isfinite(vis_vals)]
+    imp_val = float(np.mean(finite_vis)) if len(finite_vis) > 0 else float(np.mean(finite_s2))
+    imputed = np.where(np.isnan(clean), imp_val, clean)
+    s2_imp = imputed[is_stage2]
+    sd = float(np.std(s2_imp))
+    if not np.isfinite(sd) or sd < 1e-8:
+        return None
+    return np.clip((imputed - float(np.mean(s2_imp))) / sd, -3.0, 3.0).reshape(-1, 1)
+
+
+def _build_voi_design_matrix(
+    df: pd.DataFrame,
+    is_visited_s2: np.ndarray,
+    is_stage2: np.ndarray,
+    maps_rating_arr: np.ndarray,
+    maps_reviews_arr: np.ndarray,
+) -> tuple[np.ndarray, bool]:
+    """Build Option-1 clean design matrix [intercept, z-scored reliable nums, geo OHE]."""
+    has_mr_rev = np.isfinite(maps_rating_arr) & np.isfinite(maps_reviews_arr)
+    vis_mr_vals = maps_rating_arr[is_visited_s2 & has_mr_rev]
+    mu_mr = float(np.mean(vis_mr_vals)) if len(vis_mr_vals) > 0 else 4.2
+    rev_nonneg = np.maximum(np.nan_to_num(maps_reviews_arr, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+    # Leave maps_rating NaN when maps_reviews is missing so unshrunk ratings cannot perturb EVR.
+    mr_shrunk = np.where(
+        has_mr_rev,
+        (rev_nonneg * np.nan_to_num(maps_rating_arr, nan=mu_mr, posinf=mu_mr, neginf=mu_mr) + VOI_MAPS_EB_PRIOR_REVIEWS * mu_mr)
+        / (rev_nonneg + VOI_MAPS_EB_PRIOR_REVIEWS),
+        np.nan,
+    )
+    log_rev_floored = np.where(
+        np.isnan(maps_reviews_arr),
+        np.nan,
+        np.log10(np.maximum(rev_nonneg, VOI_MAPS_LOG_FLOOR_REVIEWS) + 1.0),
+    )
+    comm_arr = _finite_numeric(_column_or_missing(df, "pillar_community_score"))
+    # Review floor 30.0 matches model_features.py (distinct from 20.0 log-review leverage floor).
+    enclave_floored = np.where(
+        np.isnan(maps_reviews_arr) | np.isnan(comm_arr),
+        np.nan,
+        comm_arr / np.log10(np.maximum(rev_nonneg, 30.0) + 50.0),
+    )
+
+    num_blocks = []
+    for col in _VOI_NUMERIC_COLUMNS:
+        raw_col = _voi_numeric_source(df, col, mr_shrunk, log_rev_floored, enclave_floored)
+        if raw_col is None:
+            continue
+        block = _standardize_voi_column(raw_col, is_visited_s2, is_stage2)
+        if block is not None:
+            num_blocks.append(block)
+
+    cat_blocks: list[np.ndarray] = []
+    if "pillar_geo_specificity" in df.columns:
+        geo = (
+            df["pillar_geo_specificity"]
+            .fillna("__MISSING__")
+            .astype(str)
+            .str.strip()
+            .str.upper()
+            .to_numpy()
+        )
+        cats = sorted(set(geo[is_stage2].tolist()))
+        if len(cats) >= 2:
+            cat_blocks = [(geo == cat).astype(float).reshape(-1, 1) for cat in cats]
+
+    if not num_blocks and not cat_blocks:
+        return np.ones((len(df), 1), dtype=float), False
+    return np.hstack([np.ones((len(df), 1), dtype=float), *num_blocks, *cat_blocks]), True
+
+
+def _dedup_visited_stage2_mask(df: pd.DataFrame, is_stage2: np.ndarray, is_visited: np.ndarray) -> np.ndarray:
+    """Keep one visited Stage-2 row per brand, matching `brand_dedup_order_sql`."""
+    vis_s2_indices = np.where(is_stage2 & is_visited)[0]
+    mask = np.zeros(len(df), dtype=bool)
+    if len(vis_s2_indices) == 0:
+        return mask
+    names = _column_or_missing(df, "businessname").tolist()
+    fhrsids = _column_or_missing(df, "fhrsid").tolist()
+    statuses = _column_or_missing(df, "fsa_status").tolist()
+    ranked = []
+    for pos in vis_s2_indices:
+        fid_str = "" if (fhrsids[pos] is None or (not isinstance(fhrsids[pos], str) and pd.isna(fhrsids[pos]))) else str(fhrsids[pos])
+        fid_num = pd.to_numeric(fid_str, errors="coerce")
+        has_num = pd.notna(fid_num) and np.isfinite(float(fid_num))
+        raw_st = statuses[pos]
+        st_val = "active" if (raw_st is None or (not isinstance(raw_st, str) and pd.isna(raw_st))) else str(raw_st).lower()
+        active_ord = 0 if st_val == "active" else 1
+        bkey = _normalized_brand_key_py(names[pos], fhrsids[pos], int(pos))
+        # Match SQL: active first, numeric FHRSID DESC NULLS LAST, string FHRSID DESC.
+        inv_str = tuple(-ord(ch) for ch in fid_str)
+        ranked.append((bkey, active_ord, 0 if has_num else 1, -float(fid_num) if has_num else 0.0, inv_str, int(pos)))
+    ranked.sort()
+    seen: set[str] = set()
+    for item in ranked:
+        bkey, pos = item[0], item[-1]
+        if bkey not in seen:
+            seen.add(bkey)
+            mask[pos] = True
+    return mask
+
+
+def _compute_evr_voi_scores(
+    X_all: np.ndarray,
+    is_visited_s2_dedup: np.ndarray,
+    is_stage2: np.ndarray,
+    desk_eligible: np.ndarray,
+    unrated_visit_eligible: np.ndarray,
+    confirm_visit_eligible: np.ndarray,
+    hybrid_arr: np.ndarray,
+    y_desk: np.ndarray,
+    miss_maps: np.ndarray,
+    rev_nonneg: np.ndarray,
+    maps_rel: np.ndarray,
+    delta_nl: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    X_v = X_all[is_visited_s2_dedup]
+    reg = np.full(X_v.shape[1], VOI_RIDGE_LAMBDA, dtype=float)
+    reg[0] = 1e-6  # Leave intercept unpenalized.
+    precision = X_v.T @ X_v + np.diag(reg)
+    try:
+        sigma = np.linalg.inv(precision)
+    except np.linalg.LinAlgError:
+        sigma = np.linalg.pinv(precision)
+
+    u_mask = unrated_visit_eligible & (~miss_maps) & (rev_nonneg >= VOI_MAPS_LOG_FLOOR_REVIEWS)
+    if not np.any(u_mask):
+        u_mask = unrated_visit_eligible
+    if not np.any(u_mask):
+        u_mask = desk_eligible
+    if not np.any(u_mask):
+        u_mask = is_stage2
+
+    X_u = X_all[u_mask]
+    w_u = np.square(np.maximum(0.1, hybrid_arr[u_mask] - 2.9))
+    A = sigma @ (X_u.T @ (w_u[:, None] * X_u)) @ sigma
+    num = np.maximum(0.0, np.einsum("ij,jk,ik->i", X_all, A, X_all))
+    v_i = np.maximum(1e-8, np.einsum("ij,jk,ik->i", X_all, sigma, X_all))
+    evr = num / (1.0 + v_i)
+
+    ref_preds = hybrid_arr[desk_eligible] if np.any(desk_eligible) else hybrid_arr[is_stage2]
+    y_alt = float(np.clip(np.percentile(ref_preds, 95), 3.5, 5.0))
+    raw_visit_new = (evr * maps_rel) / (VOI_FIXED_VISIT_COST + np.maximum(0.0, y_alt - hybrid_arr))
+    raw_visit_confirm = (
+        evr * (1.0 + 0.5 * np.abs(y_desk - hybrid_arr)) * maps_rel
+    ) / (VOI_FIXED_VISIT_COST + np.maximum(0.0, y_alt - np.maximum(hybrid_arr, y_desk)))
+    raw_visit = np.select([unrated_visit_eligible, confirm_visit_eligible], [raw_visit_new, raw_visit_confirm], default=0.0)
+    pos_unr_v = raw_visit_new[unrated_visit_eligible & (raw_visit_new > 0.0)]
+    pos_all_v = raw_visit[(unrated_visit_eligible | confirm_visit_eligible) & (raw_visit > 0.0)]
+    v_half = float(np.median(pos_unr_v)) if len(pos_unr_v) > 0 else (float(np.median(pos_all_v)) if len(pos_all_v) > 0 else 0.0)
+    visit_scores = _hill_scale_0_100(raw_visit, unrated_visit_eligible | confirm_visit_eligible, v_half)
+
+    evr_pos = evr[desk_eligible & (evr > 0.0)]
+    evr_med = float(np.median(evr_pos)) if len(evr_pos) > 0 else 1.0
+    delta_pos = delta_nl[desk_eligible & (delta_nl > 0.0)]
+    delta_med = max(float(np.median(delta_pos)), 0.25) if len(delta_pos) > 0 else 0.25
+    raw_desk = np.sqrt(0.60 * np.square(evr / max(evr_med, 1e-8)) + 0.40 * np.square(delta_nl / delta_med))
+    desk_pos = raw_desk[desk_eligible & (raw_desk > 0.0)]
+    d_half = float(np.median(desk_pos)) if len(desk_pos) > 0 else 1.0
+    return _hill_scale_0_100(raw_desk, desk_eligible, d_half), visit_scores
+
+
 def compute_active_learning_voi_scores(df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
-    """Compute decision-theoretic Active Learning Value-of-Information scores (0-100):
+    """Compute borough-free, opportunity-cost-aware Active Learning VoI scores (0-100):
     ``(desk_voi_score, visit_voi_score)``."""
     if df is None or df.empty:
         empty = pd.Series([], dtype=float)
         return empty, empty.copy()
 
-    sit_down = _column_or_missing(df, "pillar_is_sit_down")
-    is_true_sit_down = sit_down.map(
+    is_true_sit_down = _column_or_missing(df, "pillar_is_sit_down").map(
         lambda v: v is True or str(v).lower() in ("true", "1")
     ).astype(bool)
     pred_sit_down = pd.to_numeric(_column_or_missing(df, "predicted_is_sit_down"), errors="coerce")
     is_pred_non_sit_down = (pred_sit_down.notna() & (pred_sit_down < 0.5)).astype(bool)
-    est_type = _column_or_missing(df, "pillar_establishment_type")
-    is_restaurant_dining = est_type.map(
+    is_restaurant_dining = _column_or_missing(df, "pillar_establishment_type").map(
         lambda v: isinstance(v, str) and v.strip() == "RESTAURANT_DINING"
     ).astype(bool)
-    in_scope_col = _column_or_missing(df, "in_scope")
-    is_out_of_scope = in_scope_col.map(
+    is_out_of_scope = _column_or_missing(df, "in_scope").map(
         lambda v: v is False or str(v).lower() in ("false", "0")
     ).astype(bool)
 
@@ -239,12 +482,8 @@ def compute_active_learning_voi_scores(df: pd.DataFrame) -> tuple[pd.Series, pd.
         has_both_preds
         & (tree_num.fillna(99.0).to_numpy(dtype=float) <= 2.0)
         & (lin_num.fillna(99.0).to_numpy(dtype=float) <= 2.0)
-        & (
-            tree_num.fillna(-1.0).to_numpy(dtype=float)
-            == lin_num.fillna(-2.0).to_numpy(dtype=float)
-        )
+        & (tree_num.fillna(-1.0).to_numpy(dtype=float) == lin_num.fillna(-2.0).to_numpy(dtype=float))
     )
-
     is_stage2 = (
         is_true_sit_down.to_numpy()
         & is_restaurant_dining.to_numpy()
@@ -256,96 +495,70 @@ def compute_active_learning_voi_scores(df: pd.DataFrame) -> tuple[pd.Series, pd.
     user_rating_num = pd.to_numeric(_column_or_missing(df, "user_rating"), errors="coerce")
     is_rated = user_rating_num.notna().to_numpy()
     is_unrated = ~is_rated
-    rating_source_str = (
-        _column_or_missing(df, "rating_source")
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.lower()
-    )
+    rating_source_str = _column_or_missing(df, "rating_source").fillna("").astype(str).str.strip().str.lower()
     is_visited = is_rated & (rating_source_str == "visited").to_numpy()
     is_desk_or_null_rated = is_rated & ~is_visited
+    is_visited_s2_dedup = _dedup_visited_stage2_mask(df, is_stage2, is_visited)
 
-    match_num = (
-        pd.to_numeric(_column_or_missing(df, "match_score"), errors="coerce")
-        .fillna(50.0)
-        .clip(0.0, 100.0)
+    match_num = pd.Series(
+        np.clip(np.nan_to_num(_finite_numeric(_column_or_missing(df, "match_score")), nan=50.0), 0.0, 100.0),
+        index=df.index,
     )
-    prior_pred = (0.802 + 0.040 * match_num).clip(1.0, 6.0)
-    hybrid_pred = pd.to_numeric(
-        _column_or_missing(df, "predicted_user_rating"), errors="coerce"
-    ).fillna(prior_pred)
+    prior_pred = (2.0 + 0.025 * match_num).clip(1.0, 6.0)
+    pred_finite = _finite_numeric(_column_or_missing(df, "predicted_user_rating"))
+    hybrid_arr = np.where(np.isnan(pred_finite), prior_pred.to_numpy(dtype=float), pred_finite)
 
-    comm_num = pd.to_numeric(_column_or_missing(df, "pillar_community_score"), errors="coerce").fillna(5.0)
-    rev_num = pd.to_numeric(_column_or_missing(df, "maps_reviews"), errors="coerce").fillna(0.0).clip(lower=0.0)
-    log_rev_scale = (np.log10(rev_num + 1.0) * 2.5).clip(1.0, 10.0)
-    enclave_vs_hype_gap = (comm_num - log_rev_scale).abs() * (40.0 / 9.0)
-    fallback_delta_models = (10.0 / 9.0) * (enclave_vs_hype_gap.to_numpy(dtype=float) / 100.0)
-
-    tree_minus_lin = (tree_num.fillna(0.0) - lin_num.fillna(0.0)).abs().to_numpy(dtype=float)
-    delta_models = np.where(has_both_preds, tree_minus_lin, fallback_delta_models)
-    delta_prior = (hybrid_pred - prior_pred).abs().to_numpy(dtype=float)
-    sigma_qbc = np.sqrt(0.60 * np.square(delta_models) + 0.40 * np.square(delta_prior))
-    sigma_std = np.sqrt(0.25 * np.square(delta_models) + 0.35 * np.square(delta_prior))
-
-    borough_col = _first_present_column(df, "localauthorityname", "LocalAuthorityName")
-    borough_key = borough_col.fillna("").astype(str).str.strip().str.lower()
-    has_borough = (borough_key != "").to_numpy()
-
-    stg2_labeled_series = pd.Series((is_stage2 & is_rated).astype(float), index=df.index)
-    visited_series = pd.Series(is_visited.astype(float), index=df.index)
-    n_stg2_borough = np.where(
-        has_borough,
-        stg2_labeled_series.groupby(borough_key).transform("sum").to_numpy(dtype=float),
-        0.0,
-    )
-    n_visited_borough = np.where(
-        has_borough,
-        visited_series.groupby(borough_key).transform("sum").to_numpy(dtype=float),
-        0.0,
+    maps_rating_arr = _finite_numeric(_column_or_missing(df, "maps_rating"))
+    maps_reviews_arr = _finite_numeric(_column_or_missing(df, "maps_reviews"))
+    miss_maps = np.isnan(maps_rating_arr) | np.isnan(maps_reviews_arr)
+    rev_nonneg = np.maximum(np.nan_to_num(maps_reviews_arr, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+    maps_rel = np.where(
+        miss_maps,
+        VOI_MISSING_MAPS_MULT,
+        VOI_MISSING_MAPS_MULT + (1.0 - VOI_MISSING_MAPS_MULT) * np.minimum(1.0, rev_nonneg / VOI_MAPS_FULL_WEIGHT_REVIEWS),
     )
 
-    geo_specificity = (
-        _first_present_column(df, "pillar_geo_specificity", "pillar_dish_specificity")
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.upper()
+    comm_finite = _finite_numeric(_column_or_missing(df, "pillar_community_score"))
+    comm_arr = np.where(np.isnan(comm_finite), 5.0, comm_finite)
+    log_rev_scale = np.clip(np.log10(rev_nonneg + 1.0) * 2.5, 1.0, 10.0)
+    fallback_delta = np.clip(np.abs(comm_arr - log_rev_scale) * 0.15, 0.0, 1.5)
+    tree_arr = _finite_numeric(_column_or_missing(df, "tree_pred"))
+    lin_arr = _finite_numeric(_column_or_missing(df, "lin_pred"))
+    has_both_finite = np.isfinite(tree_arr) & np.isfinite(lin_arr)
+    raw_diff = np.where(has_both_finite, tree_arr - lin_arr, 0.0)
+    offset_mask = is_stage2 & is_unrated & has_both_finite
+    diff_offset = (
+        float(np.median(raw_diff[offset_mask]))
+        if np.sum(offset_mask) >= 3
+        else (float(np.median(raw_diff[is_stage2 & has_both_finite])) if np.any(is_stage2 & has_both_finite) else 0.0)
     )
-    i_sparse = (geo_specificity == "HYPER_LOCAL_CITY").to_numpy(dtype=float)
+    delta_nl = np.where(has_both_finite, np.abs(raw_diff - diff_offset), fallback_delta)
 
-    desk_leverage = 1.0 + (0.75 / np.sqrt(1.0 + n_stg2_borough)) + (0.25 * i_sparse)
-    raw_desk_voi = sigma_qbc * desk_leverage
-    scaled_desk_voi = np.clip((raw_desk_voi / (4.40 * (5.0 / 9.0))) * 100.0, 0.0, 100.0)
     desk_eligible = is_stage2 & is_unrated
-    desk_scores = np.where(desk_eligible, _round_like_python(scaled_desk_voi, 1), 0.0)
-
-    visit_leverage = 1.0 + (0.80 / np.sqrt(1.0 + n_visited_borough))
-    hybrid_arr = hybrid_pred.to_numpy(dtype=float)
-    dining_threshold = 29.0 / 9.0
-
-    ucb_90 = hybrid_arr + 1.28 * sigma_std
-    raw_visit_new = np.maximum(0.0, ucb_90 - dining_threshold) * (1.0 + 0.35 * (1.8 * sigma_std)) * visit_leverage
-    scaled_visit_new = np.clip((raw_visit_new / (7.50 * (5.0 / 9.0))) * 100.0, 0.0, 100.0)
-    unrated_visit_eligible = is_stage2 & is_unrated & (hybrid_arr >= 3.5)
-
-    y_desk = np.nan_to_num(user_rating_num.to_numpy(dtype=float), nan=0.0)
-    delta_anchor = np.abs(y_desk - hybrid_arr) + 0.50 * sigma_std
-    raw_visit_confirm = np.maximum(0.0, y_desk - dining_threshold) * (1.0 + 0.60 * (1.8 * delta_anchor)) * visit_leverage
-    scaled_visit_confirm = np.clip((raw_visit_confirm / (16.50 * (5.0 / 9.0))) * 100.0, 0.0, 100.0)
+    unrated_visit_eligible = is_stage2 & is_unrated & (hybrid_arr >= VOI_MIN_PRED)
+    y_desk = np.nan_to_num(_finite_numeric(_column_or_missing(df, "user_rating")), nan=0.0)
     confirm_visit_eligible = is_stage2 & is_desk_or_null_rated & (y_desk >= 4.0)
 
-    visit_combined = np.select(
-        [unrated_visit_eligible, confirm_visit_eligible],
-        [scaled_visit_new, scaled_visit_confirm],
-        default=0.0,
-    )
-    visit_scores = np.where(visit_combined > 0.0, _round_like_python(visit_combined, 1), 0.0)
+    if int(np.sum(is_visited_s2_dedup)) >= 2 and np.any(is_stage2):
+        X_all, has_features = _build_voi_design_matrix(df, is_visited_s2_dedup, is_stage2, maps_rating_arr, maps_reviews_arr)
+        if has_features and X_all.shape[1] >= 2:
+            desk_scores, visit_scores = _compute_evr_voi_scores(
+                X_all, is_visited_s2_dedup, is_stage2, desk_eligible,
+                unrated_visit_eligible, confirm_visit_eligible, hybrid_arr,
+                y_desk, miss_maps, rev_nonneg, maps_rel, delta_nl,
+            )
+            return pd.Series(desk_scores, index=df.index, dtype=float), pd.Series(visit_scores, index=df.index, dtype=float)
 
-    return (
-        pd.Series(desk_scores, index=df.index, dtype=float),
-        pd.Series(visit_scores, index=df.index, dtype=float),
+    delta_prior = np.abs(hybrid_arr - prior_pred.to_numpy(dtype=float))
+    sigma_qbc = np.sqrt(0.60 * np.square(delta_nl) + 0.40 * np.square(delta_prior))
+    desk_scores = _hill_scale_0_100(sigma_qbc, desk_eligible, 0.45)
+    raw_visit_new = ((0.35 + sigma_qbc) * maps_rel) / (VOI_FIXED_VISIT_COST + np.maximum(0.0, 4.0 - hybrid_arr))
+    raw_visit_confirm = ((0.35 + np.abs(y_desk - hybrid_arr) + 0.50 * sigma_qbc) * maps_rel) / (
+        VOI_FIXED_VISIT_COST + np.maximum(0.0, 4.0 - np.maximum(hybrid_arr, y_desk))
     )
+    raw_visit = np.select([unrated_visit_eligible, confirm_visit_eligible], [raw_visit_new, raw_visit_confirm], default=0.0)
+    visit_scores = _hill_scale_0_100(raw_visit, unrated_visit_eligible | confirm_visit_eligible, 0.45)
+    return pd.Series(desk_scores, index=df.index, dtype=float), pd.Series(visit_scores, index=df.index, dtype=float)
 
 
 @overload

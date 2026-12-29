@@ -497,55 +497,80 @@ class TestStrictPreFlightGateAndOrdering:
 
 
 class TestStage2TrainingAndModelFamilies:
-    """Tests for the Two-Stage Hurdle Stage-2 filter, 2x visited weighting,
-    Course 1b location-blind tree, Course 2b 4:2:1 counter-weighted linear,
-    and companion linear model orchestration."""
+    """Tests for Option 1: visited-only top-weighted depth-2 boosted tree,
+    Stage-2 4:1 compact 5-feature linear model, deterministic brand dedup
+    (without QUALIFY), and companion linear orchestration."""
 
-    def test_training_select_filters_to_stage2_and_weights_visited_2x(self):
+    def test_training_select_deduplicates_brands_and_weights_visited_top_tiers(self):
         from app.services.bqml_training import build_training_select
 
         sql = build_training_select('p', 'd', 'p.d.t', model_family='boosted_tree')
         assert 'm.pillar_is_sit_down IS TRUE' in sql
         assert "m.pillar_establishment_type = 'RESTAURANT_DINING'" in sql
+        assert 'm.gemini_insights_structured IS NOT NULL' in sql
+        assert "m.rating_source = 'visited'" in sql
         assert 'COALESCE(b.branch_count_in_fsa, 1) < 5' in sql
-        assert "GENERATE_ARRAY(1, IF(m.rating_source = 'visited', 2, 1))" in sql
-        assert 'm.localauthorityname' not in sql
-        assert 'd.imd_rank' not in sql
+        assert 'CASE WHEN dedup.user_rating >= 5 THEN 3 WHEN dedup.user_rating >= 4 THEN 2 ELSE 1 END' in sql
+        assert 'WHERE dedup._brand_rn = 1' in sql
+        assert 'QUALIFY' not in sql.upper()
+        outer_select = sql.split('FROM (', 1)[0]
+        assert '_brand_rn' not in outer_select
+        assert '_rating_source' not in outer_select
+        assert '_rep' not in outer_select
+        assert 'localauthorityname' not in sql
+        assert 'imd_rank' not in sql
 
-    def test_linear_reg_training_select_includes_location_and_4_2_1_counterweights(self):
+    def test_linear_reg_training_select_uses_compact_5_features_and_4_1_weights(self):
         from app.services.bqml_training import build_training_select
 
         sql = build_training_select('p', 'd', 'p.d.t', model_family='linear_reg')
-        assert 'm.localauthorityname' in sql
-        assert 'd.imd_rank' in sql
-        assert '(m.in_scope = TRUE OR m.in_scope IS NULL)' in sql
-        assert ', 4, ' in sql
-        assert ', 2, 1))' in sql
+        assert 'localauthorityname' not in sql
+        assert 'imd_rank' not in sql
+        assert 'm.pillar_is_sit_down IS TRUE' in sql
+        assert "m.pillar_establishment_type = 'RESTAURANT_DINING'" in sql
+        where_sql = sql.split('WHERE', 1)[1].split(') AS dedup', 1)[0]
+        assert "m.rating_source = 'visited'" not in where_sql  # includes Stage-2 desk too
+        assert "IF(dedup._rating_source = 'visited', 4, 1)" in sql
+        assert 'WHERE dedup._brand_rn = 1' in sql
+        assert 'QUALIFY' not in sql.upper()
+        outer_select = sql.split('FROM (', 1)[0]
+        for col in (
+            'dedup.user_rating',
+            'dedup.match_score',
+            'dedup.maps_rating',
+            'dedup.pillar_cooking_quality',
+            'dedup.pillar_community_score',
+            'dedup.pillar_anti_hype',
+        ):
+            assert col in outer_select
+        assert 'price_level' not in outer_select
+        assert '_rating_source' not in outer_select
+        assert '_brand_rn' not in outer_select
 
-    def test_boosted_tree_options_use_shallow_regularized_hyperparameters(self):
+    def test_boosted_tree_options_use_option1_shallow_regularized_hyperparameters(self):
         from app.services.bqml_training import build_create_model_sql
 
         sql = build_create_model_sql('p', 'd', 'p.d.t', 'p.d.m', model_family='boosted_tree')
         assert "model_type='BOOSTED_TREE_REGRESSOR'" in sql
-        assert 'max_tree_depth=3' in sql
-        assert 'min_tree_child_weight=6' in sql
-        assert 'learn_rate=0.1' in sql
-        assert 'subsample=0.8' in sql
-        assert 'colsample_bytree=0.8' in sql
-        assert 'l2_reg=1.0' in sql
-        assert 'max_iterations=25' in sql
-        assert 'm.localauthorityname' not in sql
-        assert 'd.imd_rank' not in sql
+        assert 'max_tree_depth=2' in sql
+        assert 'min_tree_child_weight=5' in sql
+        assert 'learn_rate=0.08' in sql
+        assert 'subsample=1.0' in sql
+        assert 'colsample_bytree=1.0' in sql
+        assert 'l2_reg=10.0' in sql
+        assert 'max_iterations=30' in sql
+        assert 'localauthorityname' not in sql
+        assert 'imd_rank' not in sql
 
-    def test_linear_reg_options_use_ridge_regularization(self):
+    def test_linear_reg_options_use_option1_l2_regularization(self):
         from app.services.bqml_training import build_create_model_sql
 
         sql = build_create_model_sql('p', 'd', 'p.d.t', 'p.d.m_lin', model_family='linear_reg')
         assert "model_type='LINEAR_REG'" in sql
-        assert 'l2_reg=1.0' in sql
+        assert 'l2_reg=0.1' in sql
         assert "data_split_method='NO_SPLIT'" in sql
-        assert 'm.localauthorityname' in sql
-        assert 'd.imd_rank' in sql
+        assert 'localauthorityname' not in sql
+        assert 'imd_rank' not in sql
 
     @patch('app.services.bqml_training.bigquery.Client')
     def test_train_model_trains_companion_linear_model_by_default(self, mock_bq):
@@ -591,8 +616,10 @@ class TestStage2TrainingAndModelFamilies:
 
         tree_sql = build_training_select('p', 'd', 'p.d.t', model_family='boosted_tree')
         lin_sql = build_training_select('p', 'd', 'p.d.t', model_family='linear_reg')
-        assert "fsa_status" not in tree_sql
-        assert "fsa_status" not in lin_sql
+        assert "IS DISTINCT FROM 'delisted'" not in tree_sql
+        assert "IS DISTINCT FROM 'delisted'" not in lin_sql
+        assert "!= 'delisted'" not in tree_sql
+        assert "!= 'delisted'" not in lin_sql
 
         client = _mock_client([])
         run_jit_preflight(client, 'p', 'd', 't')

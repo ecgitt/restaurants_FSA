@@ -85,9 +85,9 @@ def test_render_pareto_html_validates_js_and_theme_constraints():
     assert '"Fri"' in html
     assert "__RICH_JSON__" not in html
     assert "__BG_JSON__" not in html
-    for required in ('id="pred-slider"', 'id="pred-input"', 'id="table-body"', 'id="search-input"', 'data-pace="3"'):
+    for required in ('id="pred-slider"', 'id="pred-input"', 'id="table-body"', 'id="search-input"', 'data-pace="3"', 'data-pred="3.3"', 'data-pred="3.8"', 'Sweet spot (Pred ≥ 3.8, VoI ≥ 60)'):
         assert required in html
-    for forbidden in ("h-screen", "100vh", ":root", "bg-slate-", "text-white", "--vscode-"):
+    for forbidden in ("h-screen", "100vh", ":root", "bg-slate-", "text-white", "--vscode-", "VoI floor (3.5)", 'data-pred="4.2"'):
         assert forbidden not in html
     MOD.validate_html_js(html)
 
@@ -124,3 +124,155 @@ def test_parse_hhmm_validation():
     assert MOD.parse_hhmm("16:30") == 990
     with pytest.raises(ValueError):
         MOD.parse_hhmm("25:00")
+
+
+def test_distance_before_frontier_ranks_only_within_max_dist():
+    records = [
+        {"display_name": "Far Dominant", "area": "Watford", "dist_km": 32.0,
+         "pred": 4.5, "tree_pred": 4.6, "lin_pred": 4.4, "voi": 95.0,
+         "match_score": 85, "maps_rating": 4.8, "maps_reviews": 120,
+         "cuisine": "Nigerian", "dining_pace": 3, "day_fit": "open_window",
+         "day_hours_raw": "12:00 - 22:00", "maps_url": "https://maps.google.com/?cid=1"},
+        {"display_name": "Local Frontier", "area": "Streatham", "dist_km": 2.0,
+         "pred": 4.1, "tree_pred": 4.2, "lin_pred": 4.0, "voi": 80.0,
+         "match_score": 82, "maps_rating": 4.6, "maps_reviews": 150,
+         "cuisine": "Somali", "dining_pace": 3, "day_fit": "open_window",
+         "day_hours_raw": "12:00 - 22:00", "maps_url": "https://maps.google.com/?cid=2"},
+    ]
+    _, _, day_open_total = MOD._partition_pareto_arrays(records, max_dist=14.0)
+    assert day_open_total == 2
+    assert records[0]["pareto_day_layer"] == 0
+    assert records[1]["pareto_day_layer"] == 1
+
+
+def test_load_active_candidates_fetches_all_voi_pillars_and_keeps_delisted_visited_ctx(
+    monkeypatch, tmp_path
+):
+    import pandas as pd
+
+    captured = {}
+
+    class _FakeQueryJob:
+        def to_dataframe(self):
+            return pd.DataFrame([
+                {
+                    "fhrsid": "1", "businessname": "Delisted Visited A", "postcode": "SW16 1AA",
+                    "localauthorityname": "Lambeth", "fsa_status": "delisted", "in_scope": True,
+                    "user_rating": 5.0, "rating_source": "visited", "predicted_user_rating": 4.2,
+                    "tree_pred": 4.4, "lin_pred": 4.0, "match_score": 82, "maps_rating": 4.6,
+                    "maps_reviews": 200, "price_level": 2, "business_status": "CLOSED_PERMANENTLY",
+                    "pillar_is_sit_down": True, "pillar_establishment_type": "RESTAURANT_DINING",
+                    "pillar_geo_region": "Sichuan", "pillar_geo_specificity": "HYPER_LOCAL_CITY",
+                    "pillar_value_rating": 4, "pillar_community_score": 5, "pillar_linguistic_score": 4,
+                    "pillar_culinary_score": 5, "pillar_dining_pace": 4, "pillar_cooking_quality": 5,
+                    "pillar_anti_hype": 4, "maps_url": "https://maps.google.com/?cid=10",
+                    "website_url": "", "summary": "", "dist_km": 1.0,
+                },
+                {
+                    "fhrsid": "2", "businessname": "Active Candidate", "postcode": "SW16 2AA",
+                    "localauthorityname": "Lambeth", "fsa_status": "active", "in_scope": True,
+                    "user_rating": None, "rating_source": None, "predicted_user_rating": 4.0,
+                    "tree_pred": 4.2, "lin_pred": 3.8, "match_score": 80, "maps_rating": 4.5,
+                    "maps_reviews": 120, "price_level": 1, "business_status": "OPERATIONAL",
+                    "pillar_is_sit_down": True, "pillar_establishment_type": "RESTAURANT_DINING",
+                    "pillar_geo_region": "Kerala", "pillar_geo_specificity": "REGIONAL_PROVINCE",
+                    "pillar_value_rating": 5, "pillar_community_score": 4, "pillar_linguistic_score": 3,
+                    "pillar_culinary_score": 4, "pillar_dining_pace": 3, "pillar_cooking_quality": 4,
+                    "pillar_anti_hype": 4, "maps_url": "https://maps.google.com/?cid=20",
+                    "website_url": "", "summary": "", "dist_km": 1.5,
+                },
+            ])
+
+    class _FakeClient:
+        def query(self, sql, job_config=None):
+            captured["sql"] = sql
+            return _FakeQueryJob()
+
+    monkeypatch.setattr(MOD, "make_bq_client", lambda *a, **kw: _FakeClient())
+    orig_calc = MOD.calculate_restaurant_priority
+
+    def _spy_calc(df_in, **kw):
+        captured["statuses"] = set(df_in["fsa_status"].tolist())
+        return orig_calc(df_in, **kw)
+
+    monkeypatch.setattr(MOD, "calculate_restaurant_priority", _spy_calc)
+    args = MOD.parse_args(["--out-dir", str(tmp_path)])
+    records = MOD._load_active_candidates(args)
+
+    for col in (
+        "pillar_value_rating", "pillar_linguistic_score",
+        "pillar_culinary_score", "pillar_cooking_quality", "pillar_anti_hype",
+    ):
+        assert col in captured["sql"]
+    assert captured["statuses"] == {"active", "delisted"}
+    assert [r["display_name"] for r in records] == ["Active Candidate"]
+
+
+def test_fetch_places_live_surfaces_http_error_and_retries_404(monkeypatch):
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, code, payload=None):
+            self.status_code = code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    # 403 fails fast without retrying second query
+    def _post_403(*a, **kw):
+        calls.append(kw["json"]["textQuery"])
+        return _FakeResp(403)
+
+    monkeypatch.setattr(MOD.requests, "post", _post_403)
+    out = MOD.fetch_places_live(
+        {"fhrsid": "1", "businessname": "Test Spot", "addressline1": "10 High St", "postcode": "SW16 1AA"},
+        api_key="dummy", day_idx=0, start_min=990, end_min=1160,
+    )
+    assert out["day_fit"] == "unknown"
+    assert out["day_hours_raw"] == "HTTP 403"
+    assert MOD.format_24h_hours(out["day_hours_raw"], out["day_fit"]) == "Places error (HTTP 403)"
+    assert len(calls) == 1
+
+    # 404 on query 1 retries query 2 and succeeds
+    calls.clear()
+
+    def _post_404_then_ok(*a, **kw):
+        calls.append(kw["json"]["textQuery"])
+        if len(calls) == 1:
+            return _FakeResp(404)
+        return _FakeResp(200, {"places": [{
+            "displayName": {"text": "Test Spot"},
+            "businessStatus": "OPERATIONAL",
+            "regularOpeningHours": {"weekdayDescriptions": ["Sunday: Open 24 hours"]},
+        }]})
+
+    monkeypatch.setattr(MOD.requests, "post", _post_404_then_ok)
+    out2 = MOD.fetch_places_live(
+        {"fhrsid": "1", "businessname": "Test Spot", "addressline1": "10 High St", "postcode": "SW16 1AA"},
+        api_key="dummy", day_idx=0, start_min=990, end_min=1160,
+    )
+    assert len(calls) == 2
+    assert out2["day_fit"] == "open_window"
+
+
+def test_apply_places_verification_checks_local_frontier_despite_far_dominant(monkeypatch):
+    records = [
+        {"fhrsid": "far1", "display_name": "Far Dom", "businessname": "Far Dom",
+         "postcode": "WD17 1BD", "dist_km": 32.0, "pred": 4.9, "voi": 99.0,
+         "maps_url": "", "website_url": "", "maps_rating": 4.8, "maps_reviews": 200},
+        {"fhrsid": "loc1", "display_name": "Local One", "businessname": "Local One",
+         "postcode": "SW16 1AA", "dist_km": 2.0, "pred": 4.1, "voi": 80.0,
+         "maps_url": "", "website_url": "", "maps_rating": 4.5, "maps_reviews": 150},
+    ]
+    checked = []
+    monkeypatch.setattr(MOD, "get_maps_key", lambda *a: "dummy")
+
+    def _spy_fetch(rec, *a):
+        checked.append(rec["fhrsid"])
+        return {"fhrsid": rec["fhrsid"], "live_status": "OPERATIONAL", "day_fit": "open_window", "day_hours_raw": "Open 24 hours"}
+
+    monkeypatch.setattr(MOD, "fetch_places_live", _spy_fetch)
+    args = MOD.parse_args(["--out-dir", "unused", "--max-dist", "14", "--places-pool", "1"])
+    MOD._apply_places_verification(records, args, 0, 990, 1160)
+    assert "loc1" in checked

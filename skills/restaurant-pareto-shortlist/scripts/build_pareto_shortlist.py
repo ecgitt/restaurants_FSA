@@ -155,6 +155,10 @@ def resolve_area(postcode: str, borough: str) -> str:
 
 
 def format_24h_hours(hours_text: str, fit: str) -> str:
+    if fit == "unknown" and hours_text and (
+        hours_text.startswith("HTTP ") or hours_text.startswith("Error:")
+    ):
+        return f"Places error ({hours_text})"
     if not hours_text or fit == "unknown":
         return "Unverified"
     if fit == "closed_or_outside":
@@ -323,6 +327,7 @@ def fetch_places_live(
     queries = [f"{name} {addr1} {pc}".strip()] if addr1 else []
     queries.append(f"{name} {pc}".strip())
 
+    last_http_error: str | None = None
     for q in queries:
         try:
             resp = requests.post(url, json={"textQuery": q}, headers=headers, timeout=10)
@@ -349,6 +354,16 @@ def fetch_places_live(
                         "day_fit": fit,
                         "day_hours_raw": day_text,
                     }
+            elif resp.status_code in (400, 404):
+                last_http_error = f"HTTP {resp.status_code}"
+                continue
+            else:
+                return {
+                    "fhrsid": safe_str(row.get("fhrsid")),
+                    "live_status": None,
+                    "day_fit": "unknown",
+                    "day_hours_raw": f"HTTP {resp.status_code}",
+                }
         except Exception as exc:
             return {
                 "fhrsid": safe_str(row.get("fhrsid")),
@@ -360,7 +375,7 @@ def fetch_places_live(
         "fhrsid": safe_str(row.get("fhrsid")),
         "live_status": None,
         "day_fit": "unknown",
-        "day_hours_raw": "Not found",
+        "day_hours_raw": last_http_error or "Not found",
     }
 
 
@@ -420,8 +435,10 @@ def _load_active_candidates(args: argparse.Namespace) -> list[dict[str, Any]]:
       predicted_user_rating, tree_pred, lin_pred, match_score,
       maps_rating, maps_reviews, price_level, business_status,
       pillar_is_sit_down, pillar_establishment_type,
-      pillar_geo_region, pillar_geo_specificity, pillar_community_score,
-      pillar_dining_pace,
+      pillar_geo_region, pillar_geo_specificity,
+      pillar_value_rating, pillar_community_score, pillar_linguistic_score,
+      pillar_culinary_score, pillar_dining_pace, pillar_cooking_quality,
+      pillar_anti_hype,
       maps_url, website_url,
       LEFT(summary_reasoning, 260) AS summary,
       latitude, longitude,
@@ -434,8 +451,14 @@ def _load_active_candidates(args: argparse.Namespace) -> list[dict[str, Any]]:
     vis_urls = set(vis_df["maps_url"].dropna().astype(str))
     vis_names = set(vis_df["businessname"].dropna().str.strip().str.lower())
 
-    df_act = df_all[df_all["fsa_status"].fillna("active") == "active"].copy()
-    df_act = calculate_restaurant_priority(df_act, anchor_lat=args.anchor_lat, anchor_lon=args.anchor_lon)
+    # Include all historical visited rows so delisted visited brands still anchor VoI.
+    is_active = df_all["fsa_status"].fillna("active") == "active"
+    is_visited = df_all["rating_source"].fillna("").str.strip().str.lower() == "visited"
+    df_voi_ctx = df_all[is_active | is_visited].copy()
+    df_voi_ctx = calculate_restaurant_priority(
+        df_voi_ctx, anchor_lat=args.anchor_lat, anchor_lon=args.anchor_lon
+    )
+    df_act = df_voi_ctx[df_voi_ctx["fsa_status"].fillna("active") == "active"].copy()
     df_act["dist_km"] = df_act["dist_km"].fillna(df_act["distance_km"].round(1))
     cand = df_act[
         df_act["in_scope"].fillna(False).astype(bool)
@@ -527,11 +550,16 @@ def _apply_places_verification(
     end_min: int,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     places_cache = _load_places_cache(args.places_cache)
-    pre_layers = assign_pareto_layers(records, max_layers=4)
+    # Compute pre-layers both within --max-dist and across all records so far-away
+    # venues cannot starve local frontier candidates of live Google Places hours checks.
+    within_dist = [r for r in records if r["dist_km"] <= args.max_dist]
+    pre_layers_all = assign_pareto_layers(records, max_layers=4)
+    pre_layers_dist = assign_pareto_layers(within_dist, max_layers=4)
     check_ids = (
-        {r["fhrsid"] for r in records[: args.places_pool]}
-        | {r["fhrsid"] for r in sorted(records, key=lambda x: (-x["pred"], -x["voi"]))[:60]}
-        | {r["fhrsid"] for r, lay in zip(records, pre_layers, strict=True) if lay > 0}
+        {r["fhrsid"] for r in within_dist[: args.places_pool]}
+        | {r["fhrsid"] for r in sorted(within_dist, key=lambda x: (-x["pred"], -x["voi"]))[:60]}
+        | {r["fhrsid"] for r, lay in zip(within_dist, pre_layers_dist, strict=True) if lay > 0}
+        | {r["fhrsid"] for r, lay in zip(records, pre_layers_all, strict=True) if lay > 0}
     )
     to_fetch = []
     for r in records:
@@ -556,7 +584,10 @@ def _apply_places_verification(
     return active, closed_dropped
 
 
-def _partition_pareto_arrays(records: list[dict[str, Any]]) -> tuple[list[list[Any]], list[list[Any]], int]:
+def _partition_pareto_arrays(
+    records: list[dict[str, Any]],
+    max_dist: float | None = None,
+) -> tuple[list[list[Any]], list[list[Any]], int]:
     all_layers = assign_pareto_layers(records, max_layers=3)
     for r, lay in zip(records, all_layers, strict=True):
         r["pareto_all_layer"] = lay
@@ -564,10 +595,15 @@ def _partition_pareto_arrays(records: list[dict[str, Any]]) -> tuple[list[list[A
         r["day_hours_fmt"] = format_24h_hours(r["day_hours_raw"], r["day_fit"])
         r["pareto_day_layer"] = 0
 
-    day_open_idx = [i for i, r in enumerate(records) if r["day_open"]]
+    day_open_idx = [
+        i
+        for i, r in enumerate(records)
+        if r["day_open"] and (max_dist is None or r["dist_km"] <= max_dist)
+    ]
     day_layers = assign_pareto_layers([records[i] for i in day_open_idx], max_layers=3)
     for idx, lay in zip(day_open_idx, day_layers, strict=True):
         records[idx]["pareto_day_layer"] = lay
+    day_open_total = sum(1 for r in records if r["day_open"])
 
     rich_arrays: list[list[Any]] = []
     bg_arrays: list[list[Any]] = []
@@ -589,7 +625,7 @@ def _partition_pareto_arrays(records: list[dict[str, Any]]) -> tuple[list[list[A
             extract_cid(r["maps_url"]),
             r.get("dining_pace"),
         ])
-    return rich_arrays, bg_arrays, len(day_open_idx)
+    return rich_arrays, bg_arrays, day_open_total
 
 
 def build_shortlist(args: argparse.Namespace) -> dict[str, Any]:
@@ -602,7 +638,7 @@ def build_shortlist(args: argparse.Namespace) -> dict[str, Any]:
 
     records = _load_active_candidates(args)
     records, closed_dropped = _apply_places_verification(records, args, day_idx, start_min, end_min)
-    rich_arrays, bg_arrays, day_open_count = _partition_pareto_arrays(records)
+    rich_arrays, bg_arrays, day_open_count = _partition_pareto_arrays(records, max_dist=args.max_dist)
 
     html = render_pareto_html(
         rich_arrays=rich_arrays,
@@ -628,6 +664,7 @@ def build_shortlist(args: argparse.Namespace) -> dict[str, Any]:
         "rich_interactive_count": len(rich_arrays),
         "background_cloud_count": len(bg_arrays),
         "day_open_verified_count": day_open_count,
+        "day_open_within_dist_count": len(day_open_within_dist),
         "closed_dropped": closed_dropped,
         "pareto_day_layer1": sorted(
             [r for r in day_open_within_dist if r["pareto_day_layer"] == 1],

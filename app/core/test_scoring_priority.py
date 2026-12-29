@@ -2,6 +2,7 @@ import datetime
 import math
 import unittest
 
+import numpy as np
 import pandas as pd
 
 from app.core.priority_scoring import (
@@ -327,206 +328,220 @@ def test_calculate_restaurant_priority_empty_df():
     assert res.empty
 
 
-class TestPlausibleConflictScore(unittest.TestCase):
+class TestActiveLearningVoiScores(unittest.TestCase):
+
+    def _base_visited_rows(self):
+        return [
+            {
+                'fhrsid': '1', 'businessname': 'Visited A', 'localauthorityname': 'Lambeth',
+                'user_rating': 5.0, 'rating_source': 'visited', 'fsa_status': 'active',
+                'match_score': 82, 'maps_rating': 4.6, 'maps_reviews': 240, 'price_level': 2,
+                'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_geo_specificity': 'HYPER_LOCAL_CITY', 'pillar_value_rating': 4,
+                'pillar_community_score': 5, 'pillar_linguistic_score': 4,
+                'pillar_culinary_score': 5, 'pillar_dining_pace': 4,
+                'pillar_cooking_quality': 5, 'pillar_anti_hype': 4,
+                'predicted_user_rating': 4.2, 'tree_pred': 4.4, 'lin_pred': 4.0,
+            },
+            {
+                'fhrsid': '2', 'businessname': 'Visited B', 'localauthorityname': 'Lambeth',
+                'user_rating': 3.0, 'rating_source': 'visited', 'fsa_status': 'active',
+                'match_score': 55, 'maps_rating': 4.0, 'maps_reviews': 600, 'price_level': 2,
+                'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_geo_specificity': 'GENERIC_NATIONAL', 'pillar_value_rating': 3,
+                'pillar_community_score': 2, 'pillar_linguistic_score': 2,
+                'pillar_culinary_score': 3, 'pillar_dining_pace': 3,
+                'pillar_cooking_quality': 3, 'pillar_anti_hype': 2,
+                'predicted_user_rating': 3.0, 'tree_pred': 3.2, 'lin_pred': 2.8,
+            },
+            {
+                'fhrsid': '3', 'businessname': 'Visited C', 'localauthorityname': 'Lambeth',
+                'user_rating': 4.0, 'rating_source': 'visited', 'fsa_status': 'active',
+                'match_score': 70, 'maps_rating': 4.4, 'maps_reviews': 150, 'price_level': 2,
+                'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_geo_specificity': 'REGIONAL_PROVINCE', 'pillar_value_rating': 4,
+                'pillar_community_score': 4, 'pillar_linguistic_score': 3,
+                'pillar_culinary_score': 4, 'pillar_dining_pace': 3,
+                'pillar_cooking_quality': 4, 'pillar_anti_hype': 3,
+                'predicted_user_rating': 3.6, 'tree_pred': 3.8, 'lin_pred': 3.4,
+            },
+        ]
 
     def test_high_disagreement_sit_down_scores_higher_than_aligned_sit_down(self):
         from app.core.priority_scoring import compute_active_learning_voi_scores
 
         df = pd.DataFrame([
             {
-                'fhrsid': '1',
-                'match_score': 90,
-                'predicted_user_rating': 1.56,
-                'pillar_community_score': 9,
-                'maps_reviews': 15,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
+                'fhrsid': '1', 'match_score': 90, 'predicted_user_rating': 1.56,
+                'pillar_community_score': 9, 'maps_reviews': 15,
+                'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
             },
             {
-                'fhrsid': '2',
-                'match_score': 80,
-                'predicted_user_rating': 5.0,
-                'pillar_community_score': 6,
-                'maps_reviews': 250,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
+                'fhrsid': '2', 'match_score': 80, 'predicted_user_rating': 5.0,
+                'pillar_community_score': 6, 'maps_reviews': 250,
+                'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
             },
         ])
-        scores, _ = compute_active_learning_voi_scores(df)
-        self.assertGreater(scores.iloc[0], scores.iloc[1])
-        self.assertGreater(scores.iloc[0], 40.0)
+        desk_voi, visit_voi = compute_active_learning_voi_scores(df)
+        self.assertGreater(desk_voi.iloc[0], desk_voi.iloc[1])
+        self.assertGreater(desk_voi.iloc[0], 40.0)
+        self.assertEqual(visit_voi.iloc[0], 0.0)
 
     def test_non_sit_down_and_non_restaurant_dining_are_zeroed(self):
-        from app.core.priority_scoring import (
-            compute_active_learning_voi_scores,
-        )
+        from app.core.priority_scoring import compute_active_learning_voi_scores
 
         df = pd.DataFrame([
-            {
-                'fhrsid': '1',
-                'match_score': 95,
-                'predicted_user_rating': 1.5,
-                'pillar_is_sit_down': False,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            {
-                'fhrsid': '2',
-                'match_score': 95,
-                'predicted_user_rating': 1.5,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'FAST_FOOD_TAKEAWAY',
-            },
-            # Unprofiled row (NULL pillar fields) must receive 0.0
-            {
-                'fhrsid': '3',
-                'match_score': None,
-                'predicted_user_rating': 1.0,
-                'tree_pred': 1.0,
-                'lin_pred': 1.0,
-                'pillar_is_sit_down': None,
-                'pillar_establishment_type': None,
-            },
-            # Stage-1 capped chain row (tree_pred == lin_pred <= 2.0) must receive 0.0
-            {
-                'fhrsid': '4',
-                'match_score': 75,
-                'predicted_user_rating': 1.75,
-                'tree_pred': 1.75,
-                'lin_pred': 1.75,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
+            {'fhrsid': '1', 'match_score': 95, 'predicted_user_rating': 1.5,
+             'pillar_is_sit_down': False, 'pillar_establishment_type': 'RESTAURANT_DINING'},
+            {'fhrsid': '2', 'match_score': 95, 'predicted_user_rating': 1.5,
+             'pillar_is_sit_down': True, 'pillar_establishment_type': 'FAST_FOOD_TAKEAWAY'},
+            {'fhrsid': '3', 'match_score': None, 'predicted_user_rating': 1.0,
+             'tree_pred': 1.0, 'lin_pred': 1.0,
+             'pillar_is_sit_down': None, 'pillar_establishment_type': None},
+            {'fhrsid': '4', 'match_score': 75, 'predicted_user_rating': 1.75,
+             'tree_pred': 1.75, 'lin_pred': 1.75,
+             'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING'},
         ])
-        scores, _ = compute_active_learning_voi_scores(df)
-        self.assertEqual(list(scores), [0.0, 0.0, 0.0, 0.0])
         desk_voi, visit_voi = compute_active_learning_voi_scores(df)
         self.assertEqual(list(desk_voi), [0.0, 0.0, 0.0, 0.0])
         self.assertEqual(list(visit_voi), [0.0, 0.0, 0.0, 0.0])
 
-    def test_active_learning_voi_scores_qbc_disagreement_and_zero_distance_decay(self):
+    def test_evr_has_zero_borough_bias_and_zero_distance_decay(self):
         from app.core.priority_scoring import (
             calculate_restaurant_priority,
             compute_active_learning_voi_scores,
         )
 
-        df = pd.DataFrame([
-            # Row 0: Unrated Stage-2 with high QBC disagreement (tree=3.28, lin=1.72) in sparse borough
-            {
-                'fhrsid': '10',
-                'localauthorityname': 'Merton',
-                'latitude': 51.40,
-                'longitude': -0.19,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 2.5,
-                'tree_pred': 3.28,
-                'lin_pred': 1.72,
-                'match_score': 45,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-                'pillar_geo_specificity': 'HYPER_LOCAL_CITY',
-            },
-            # Row 1: Unrated Stage-2 with low QBC disagreement (tree=3.67, lin=3.61)
-            {
-                'fhrsid': '11',
-                'localauthorityname': 'Merton',
-                'latitude': 51.40,
-                'longitude': -0.19,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 3.64,
-                'tree_pred': 3.67,
-                'lin_pred': 3.61,
-                'match_score': 72,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-                'pillar_geo_specificity': 'GENERIC_NATIONAL',
-            },
-            # Row 2: Unrated Exploratory Visit candidate Nearby (0.5 km)
-            {
-                'fhrsid': '12',
-                'localauthorityname': 'Lewisham',
-                'latitude': 51.4212,
-                'longitude': -0.1292,
-                'distance_km': 0.5,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 4.22,
-                'tree_pred': 4.56,
-                'lin_pred': 3.89,
-                'match_score': 86,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            # Row 3: Identical Unrated Exploratory Visit candidate Far Away (25.0 km)
-            {
-                'fhrsid': '13',
-                'localauthorityname': 'Lewisham',
-                'latitude': 51.6460,
-                'longitude': -0.1292,
-                'distance_km': 25.0,
-                'user_rating': None,
-                'rating_source': None,
-                'predicted_user_rating': 4.22,
-                'tree_pred': 4.56,
-                'lin_pred': 3.89,
-                'match_score': 86,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            # Row 4: High-Rated Desk Confirmation candidate (desk=5.0, hybrid=3.83)
-            {
-                'fhrsid': '14',
-                'localauthorityname': 'Sutton',
-                'latitude': 51.36,
-                'longitude': -0.19,
-                'user_rating': 5.0,
-                'rating_source': 'desk',
-                'predicted_user_rating': 3.83,
-                'tree_pred': 4.06,
-                'lin_pred': 3.61,
-                'match_score': 82,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-            # Row 5: Already visited restaurant -> both VoI scores must be 0.0
-            {
-                'fhrsid': '15',
-                'localauthorityname': 'Sutton',
-                'latitude': 51.36,
-                'longitude': -0.19,
-                'user_rating': 5.0,
-                'rating_source': 'visited',
-                'predicted_user_rating': 4.61,
-                'tree_pred': 4.78,
-                'lin_pred': 4.44,
-                'match_score': 90,
-                'pillar_is_sit_down': True,
-                'pillar_establishment_type': 'RESTAURANT_DINING',
-            },
-        ])
-
+        cand_base = {
+            'user_rating': None, 'rating_source': None, 'fsa_status': 'active',
+            'match_score': 78, 'maps_rating': 4.6, 'maps_reviews': 120, 'price_level': 1,
+            'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
+            'pillar_geo_specificity': 'HYPER_LOCAL_CITY', 'pillar_value_rating': 5,
+            'pillar_community_score': 5, 'pillar_linguistic_score': 4,
+            'pillar_culinary_score': 4, 'pillar_dining_pace': 3,
+            'pillar_cooking_quality': 4, 'pillar_anti_hype': 5,
+            'predicted_user_rating': 4.0, 'tree_pred': 4.2, 'lin_pred': 3.8,
+        }
+        rows = [
+            *self._base_visited_rows(),
+            # Same features, Lambeth vs unvisited Barnet, near vs 25km far
+            {**cand_base, 'fhrsid': '10', 'businessname': 'Cand Near Lambeth',
+             'localauthorityname': 'Lambeth', 'latitude': 51.4212, 'longitude': -0.1292},
+            {**cand_base, 'fhrsid': '11', 'businessname': 'Cand Far Barnet',
+             'localauthorityname': 'Barnet', 'latitude': 51.6460, 'longitude': -0.1292},
+        ]
+        df = pd.DataFrame(rows)
         desk_voi, visit_voi = compute_active_learning_voi_scores(df)
-        # High QBC disagreement beats low QBC disagreement on desk_voi_score and does not saturate at 100.0
-        self.assertGreater(desk_voi.iloc[0], desk_voi.iloc[1])
-        self.assertGreater(desk_voi.iloc[0], 60.0)
-        self.assertLess(desk_voi.iloc[0], 100.0)
-        # Low-predicted row (2.5 < 3.5) gets 0.0 visit_voi_score
-        self.assertEqual(visit_voi.iloc[0], 0.0)
+        self.assertEqual(visit_voi.iloc[3], visit_voi.iloc[4])
+        self.assertEqual(desk_voi.iloc[3], desk_voi.iloc[4])
+        self.assertGreater(visit_voi.iloc[3], 0.0)
+        self.assertLess(visit_voi.iloc[3], 100.0)
 
-        # Zero distance penalty invariant: 0.5 km vs 25.0 km produces the exact same visit_voi_score
-        self.assertEqual(visit_voi.iloc[2], visit_voi.iloc[3])
         scored = calculate_restaurant_priority(df)
-        self.assertNotAlmostEqual(scored['distance_km'].iloc[2], scored['distance_km'].iloc[3], places=1)
-        self.assertEqual(scored['visit_voi_score'].iloc[2], scored['visit_voi_score'].iloc[3])
-        self.assertGreater(scored['visit_voi_score'].iloc[2], 65.0)
-        self.assertLess(scored['visit_voi_score'].iloc[2], 100.0)
+        self.assertNotAlmostEqual(scored['distance_km'].iloc[3], scored['distance_km'].iloc[4], places=1)
+        self.assertEqual(scored['visit_voi_score'].iloc[3], scored['visit_voi_score'].iloc[4])
 
-        # High-rated desk confirmation candidate gets 0.0 desk_voi_score and high non-saturated visit_voi_score
-        self.assertEqual(desk_voi.iloc[4], 0.0)
-        self.assertGreaterEqual(visit_voi.iloc[4], 65.0)
-        self.assertLess(visit_voi.iloc[4], 100.0)
+    def test_evr_discounts_missing_and_tiny_reviews_and_respects_opportunity_cost(self):
+        from app.core.priority_scoring import compute_active_learning_voi_scores
 
-        # Already visited row gets 0.0 on both
-        self.assertEqual(desk_voi.iloc[5], 0.0)
-        self.assertEqual(visit_voi.iloc[5], 0.0)
+        common = {
+            'user_rating': None, 'rating_source': None, 'fsa_status': 'active',
+            'price_level': 1, 'pillar_is_sit_down': True,
+            'pillar_establishment_type': 'RESTAURANT_DINING',
+            'pillar_geo_specificity': 'HYPER_LOCAL_CITY', 'pillar_value_rating': 5,
+            'pillar_community_score': 5, 'pillar_linguistic_score': 4,
+            'pillar_culinary_score': 4, 'pillar_dining_pace': 3,
+            'pillar_cooking_quality': 4, 'pillar_anti_hype': 5,
+            'predicted_user_rating': 3.9, 'tree_pred': 4.1, 'lin_pred': 3.7,
+        }
+        rows = [
+            *self._base_visited_rows(),
+            {**common, 'fhrsid': '20', 'businessname': 'Verified 100rev', 'match_score': 78, 'maps_rating': 4.6, 'maps_reviews': 100},
+            {**common, 'fhrsid': '21', 'businessname': 'Tiny 2rev', 'match_score': 78, 'maps_rating': 4.6, 'maps_reviews': 2},
+            {**common, 'fhrsid': '22', 'businessname': 'Missing Maps', 'match_score': 78, 'maps_rating': None, 'maps_reviews': None},
+            {**common, 'fhrsid': '23', 'businessname': 'Low Pred 2.6', 'match_score': 40, 'maps_rating': 4.6, 'maps_reviews': 100, 'predicted_user_rating': 2.6, 'tree_pred': 2.8, 'lin_pred': 2.4},
+            {**common, 'fhrsid': '24', 'businessname': 'Modest Pred 3.1', 'match_score': 78, 'maps_rating': 4.6, 'maps_reviews': 100, 'predicted_user_rating': 3.1, 'tree_pred': 3.3, 'lin_pred': 2.9},
+            {**common, 'fhrsid': '25', 'businessname': 'Desk Confirm 4+', 'user_rating': 4.0, 'rating_source': 'desk', 'match_score': 78, 'maps_rating': 4.6, 'maps_reviews': 100, 'predicted_user_rating': 3.8},
+        ]
+        df = pd.DataFrame(rows)
+        desk_voi, visit_voi = compute_active_learning_voi_scores(df)
+
+        # Reliable 100-review venue beats both tiny 2-review and missing-Maps clones on visit_voi
+        self.assertGreater(visit_voi.iloc[3], visit_voi.iloc[4])
+        self.assertGreater(visit_voi.iloc[3], visit_voi.iloc[5])
+        # Missing Maps still stays eligible for armchair desk_voi triage
+        self.assertGreater(desk_voi.iloc[5], 0.0)
+        # Below 3.0 floor: 0.0 visit_voi, still scored on desk_voi
+        self.assertEqual(visit_voi.iloc[6], 0.0)
+        self.assertGreater(desk_voi.iloc[6], 0.0)
+        # Opportunity cost: identical-feature 3.9 prediction beats 3.1 prediction
+        self.assertGreater(visit_voi.iloc[3], visit_voi.iloc[7])
+        # Confirm-desk (>=4.0 desk): 0.0 desk_voi, positive non-saturated visit_voi
+        self.assertEqual(desk_voi.iloc[8], 0.0)
+        self.assertGreater(visit_voi.iloc[8], 0.0)
+        self.assertLess(visit_voi.iloc[8], 100.0)
+        # Visited rows receive 0.0 on both
+        self.assertEqual(list(desk_voi.iloc[:3]), [0.0, 0.0, 0.0])
+        self.assertEqual(list(visit_voi.iloc[:3]), [0.0, 0.0, 0.0])
+        # No NaN or Inf anywhere
+        self.assertTrue(pd.Series(desk_voi).notna().all())
+        self.assertTrue(pd.Series(visit_voi).notna().all())
+        self.assertLess(float(visit_voi.max()), 100.0)
+        self.assertLess(float(desk_voi.max()), 100.0)
+
+    def test_evr_edge_cases_inf_single_visited_dup_index_and_brand_tiebreak(self):
+        from app.core.priority_scoring import compute_active_learning_voi_scores
+
+        # 1. Single +/-inf must not collapse other rows' VoI scores to 0.0
+        rows_inf = [
+            *self._base_visited_rows(),
+            {
+                'fhrsid': '30', 'businessname': 'Clean Spot', 'user_rating': None,
+                'match_score': 78, 'maps_rating': 4.6, 'maps_reviews': 120, 'price_level': 1,
+                'pillar_is_sit_down': True, 'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_community_score': 5, 'predicted_user_rating': 4.0,
+                'tree_pred': 4.2, 'lin_pred': 3.8,
+            },
+            {
+                'fhrsid': '31', 'businessname': 'Inf Spot', 'user_rating': None,
+                'match_score': 78, 'maps_rating': float('inf'), 'maps_reviews': float('inf'),
+                'price_level': 1, 'pillar_is_sit_down': True,
+                'pillar_establishment_type': 'RESTAURANT_DINING',
+                'pillar_community_score': 5, 'predicted_user_rating': 4.0,
+                'tree_pred': float('inf'), 'lin_pred': 3.8,
+            },
+        ]
+        df_inf = pd.DataFrame(rows_inf, index=[42, 7, 19, 3, 99])
+        desk_inf, visit_inf = compute_active_learning_voi_scores(df_inf)
+        self.assertEqual(list(desk_inf.index), [42, 7, 19, 3, 99])
+        self.assertGreater(float(visit_inf.loc[3]), 0.0)
+        self.assertGreater(float(desk_inf.loc[3]), 0.0)
+        self.assertTrue(np.all(np.isfinite(desk_inf.to_numpy(dtype=float))))
+        self.assertTrue(np.all(np.isfinite(visit_inf.to_numpy(dtype=float))))
+
+        # 2. Single visited row uses clean fallback without crashing
+        df_one = pd.DataFrame([*self._base_visited_rows()[:1], rows_inf[3]])
+        d1, v1 = compute_active_learning_voi_scores(df_one)
+        self.assertEqual(d1.iloc[0], 0.0)
+        self.assertGreater(v1.iloc[1], 0.0)
+
+        # 3. Brand dedup prefers active over delisted, then newest FHRSID
+        from app.core.priority_scoring import _dedup_visited_stage2_mask
+        dup_df = pd.DataFrame([
+            {'fhrsid': '100', 'businessname': 'Same Spot', 'fsa_status': 'delisted'},
+            {'fhrsid': '50', 'businessname': 'Same Spot Ltd', 'fsa_status': 'active'},
+            {'fhrsid': '200', 'businessname': 'Same Spot', 'fsa_status': 'active'},
+        ])
+        mask = _dedup_visited_stage2_mask(
+            dup_df, np.array([True, True, True]), np.array([True, True, True])
+        )
+        self.assertEqual(list(mask), [False, False, True])
+
+        # 4. All candidates below 3.0 still score cleanly on desk_voi and zero on visit_voi
+        low_only = pd.DataFrame([
+            *self._base_visited_rows(),
+            {**rows_inf[3], 'fhrsid': '40', 'predicted_user_rating': 2.5},
+        ])
+        dl, vl = compute_active_learning_voi_scores(low_only)
+        self.assertEqual(vl.iloc[3], 0.0)
+        self.assertGreater(dl.iloc[3], 0.0)

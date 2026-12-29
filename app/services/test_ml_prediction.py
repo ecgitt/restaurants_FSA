@@ -557,6 +557,8 @@ class TestTwoStageHurdlePredictionRouting:
         assert "m.fsa_status IS DISTINCT FROM 'delisted'" in untargeted_find
         assert "m.fsa_status IS DISTINCT FROM 'delisted'" in targeted_pred
         assert "m.fsa_status IS DISTINCT FROM 'delisted'" in untargeted_pred
+        assert "m.gemini_insights_structured IS NOT NULL" in targeted_pred
+        assert "m.gemini_insights_structured IS NOT NULL" in untargeted_pred
 
 
 _UTC = datetime.UTC

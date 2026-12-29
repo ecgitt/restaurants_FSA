@@ -16,12 +16,15 @@ from app.core.bq_client import (
     wait_for_job,
 )
 from app.core.model_features import (
-    counterweight_linear_replication_sql,
-    counterweight_linear_where_clause,
+    COMPACT_LINEAR_FEATURE_ALIASES,
+    TREE_FEATURE_ALIASES,
+    brand_dedup_order_sql,
     feature_select_list,
     feature_source_clause,
+    linear_stage2_replication_sql,
     normalized_brand_key_sql,
     stage2_training_where_clause,
+    tree_top_tier_replication_sql,
 )
 from app.core.profile_freshness import (
     PreFlightEnrichmentError,
@@ -60,29 +63,53 @@ def build_training_select(
     source_table: str,
     extra_predicate: str = "",
     model_family: str = "boosted_tree",
+    replicate: bool = True,
 ) -> str:
-    """Construct the labeled feature SELECT shared between training and evaluation."""
-    if model_family == "linear_reg":
-        return f"""
-SELECT
-{feature_select_list(include_location=True)}
-{feature_source_clause(project_id, dataset_id, source_table)}
-CROSS JOIN UNNEST(GENERATE_ARRAY(1, {counterweight_linear_replication_sql('m', 'b')})) AS _rep
-WHERE
-  {counterweight_linear_where_clause('m')}
-  {extra_predicate}
-"""
-    if model_family != "boosted_tree":
+    """Construct the deduplicated Stage-2 feature SELECT shared by training and evaluation.
+
+    Uses `ROW_NUMBER() ... WHERE dedup._brand_rn = 1` (never `QUALIFY`, which
+    BQML `CREATE MODEL` rejects) so visited always beats desk and active always
+    beats delisted for duplicate/superseded brands. Helper columns (`_brand_rn`,
+    `_rating_source`, `_rep`) are never projected into the model input schema.
+    """
+    if model_family == "boosted_tree":
+        aliases = TREE_FEATURE_ALIASES
+        visited_only = True
+        rep_sql = tree_top_tier_replication_sql("dedup")
+    elif model_family == "linear_reg":
+        aliases = COMPACT_LINEAR_FEATURE_ALIASES
+        visited_only = False
+        rep_sql = linear_stage2_replication_sql("dedup")
+    else:
         raise ValueError(f"Unsupported model_family: {model_family!r}")
+
+    outer_cols = ",\n".join(f"  dedup.{alias}" for alias in aliases)
+    brand_partition = (
+        f"COALESCE(NULLIF({normalized_brand_key_sql('m')}, ''), CONCAT('__fhrsid_', m.fhrsid))"
+    )
+    rep_join = (
+        f"\nCROSS JOIN UNNEST(GENERATE_ARRAY(1, {rep_sql})) AS _rep"
+        if replicate
+        else ""
+    )
     return f"""
 SELECT
-{feature_select_list(include_location=False)}
-{feature_source_clause(project_id, dataset_id, source_table)}
-CROSS JOIN UNNEST(GENERATE_ARRAY(1, IF(m.rating_source = 'visited', 2, 1))) AS _rep
-WHERE
-  {stage2_training_where_clause('m', 'b')}
-  {extra_predicate}
-"""
+{outer_cols}
+FROM (
+  SELECT
+{feature_select_list(model_family=model_family)},
+  m.rating_source AS _rating_source,
+  ROW_NUMBER() OVER (
+    PARTITION BY {brand_partition}
+    ORDER BY {brand_dedup_order_sql('m')}
+  ) AS _brand_rn
+  {feature_source_clause(project_id, dataset_id, source_table)}
+  WHERE
+    {stage2_training_where_clause('m', 'b', visited_only=visited_only)}
+    {extra_predicate}
+) AS dedup{rep_join}
+WHERE dedup._brand_rn = 1
+"""  # noqa: S608
 
 
 def build_create_model_sql(
@@ -94,27 +121,27 @@ def build_create_model_sql(
     extra_predicate: str = "",
     register_vertex: bool = True,
 ) -> str:
-    """Construct the ``CREATE OR REPLACE MODEL`` DDL for Stage-2 / Hybrid training."""
+    """Construct the ``CREATE OR REPLACE MODEL`` DDL for Option 1 Hybrid training."""
     registry_opt = ",\n      model_registry='vertex_ai'" if register_vertex else ""
     if model_family == "linear_reg":
         options = (
             "model_type='LINEAR_REG',\n"
             "      input_label_cols=['user_rating'],\n"
-            "      l2_reg=1.0,\n"
+            "      l2_reg=0.1,\n"
             f"      data_split_method='NO_SPLIT'{registry_opt}"
         )
     elif model_family == "boosted_tree":
         options = (
             "model_type='BOOSTED_TREE_REGRESSOR',\n"
             "      input_label_cols=['user_rating'],\n"
-            "      max_tree_depth=3,\n"
-            "      min_tree_child_weight=6,\n"
-            "      learn_rate=0.1,\n"
-            "      subsample=0.8,\n"
-            "      colsample_bytree=0.8,\n"
-            "      l2_reg=1.0,\n"
+            "      max_tree_depth=2,\n"
+            "      min_tree_child_weight=5,\n"
+            "      learn_rate=0.08,\n"
+            "      subsample=1.0,\n"
+            "      colsample_bytree=1.0,\n"
+            "      l2_reg=10.0,\n"
             "      num_parallel_tree=1,\n"
-            "      max_iterations=25,\n"
+            "      max_iterations=30,\n"
             f"      data_split_method='NO_SPLIT'{registry_opt}"
         )
     else:
@@ -148,6 +175,8 @@ def _preflight_audit_sql(project_id: str, dataset_id: str, source_table: str) ->
             SELECT COUNT(DISTINCT b_src.fhrsid)
             FROM `{source_table}` AS b_src
             WHERE {normalized_brand_key_sql('b_src')} = {normalized_brand_key_sql('m')}
+              AND {normalized_brand_key_sql('b_src')} != ''
+              AND COALESCE(b_src.fsa_status, 'active') = 'active'
           ) < 5
     """  # noqa: S608
 

@@ -43,7 +43,9 @@ def build_prediction_input_select(
 ) -> str:
     """Build the ``ML.PREDICT`` input SELECT (byte-identical features to training)."""
     where_clause = (
-        f"WHERE m.fhrsid IN ({id_list_str}) AND m.fsa_status IS DISTINCT FROM 'delisted'"
+        f"WHERE m.fhrsid IN ({id_list_str}) "
+        "AND m.gemini_insights_structured IS NOT NULL "
+        "AND m.fsa_status IS DISTINCT FROM 'delisted'"
         if id_list_str
         else (
             "WHERE (m.in_scope = TRUE OR m.in_scope IS NULL) "
@@ -55,7 +57,7 @@ def build_prediction_input_select(
             m.fhrsid,
             {is_stage1_gated_sql('m', 'b')} AS _is_stage1_gated,
             {stage1_deterministic_score_sql('m')} AS _stage1_capped_score,
-{feature_select_list()}
+{feature_select_list(model_family='boosted_tree')}
 {feature_source_clause(project_id, dataset_id, table_ref)}
           {where_clause}'''
 
