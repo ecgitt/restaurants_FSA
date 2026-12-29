@@ -1,29 +1,18 @@
-# Food Standards Agency API Explorer
+# Restaurants FSA Explorer
 
-This application allows users to fetch data from the Food Standards Agency (FSA) API based on geographical coordinates.
+Headless UK restaurant discovery, enrichment, and BigQuery ML preference pipeline built around the UK Food Standards Agency (FSA) API, Google Places (New), BigQuery `AI.GENERATE`, and BigQuery ML.
 
-## Functionality
+For architecture, domain isolation rules (`@filipegracio.altostrat.com` / `filipegracio-ai-learning`), and development conventions, see [GEMINI.md](GEMINI.md) and [docs/architecture_decisions.md](docs/architecture_decisions.md).
 
-- Users can input **longitude** and **latitude** values.
-- The application makes a request to the FSA API using these coordinates to find relevant food establishment data.
-- If the API request is successful, users can **download the resulting data in JSON format**.
-- If the API request fails, an appropriate error message is displayed.
-
-## Installation
-
-1.  Clone this repository or download the source code.
-2.  Ensure you have Python installed (version 3.7+ recommended).
-3.  Install the necessary dependencies using pip:
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-## Running the Application
-
-Once the dependencies are installed, you can run the Streamlit application using the following command:
-
+## Quick start
 ```bash
-streamlit run st_app.py
-```
+source .venv/bin/activate
+uv sync
 
-This will typically open the application in your default web browser.
+# Run offline test suite
+.venv/bin/pytest -q
+
+# Operator CLI (status & scoring cost preview; neither changes restaurant data)
+.venv/bin/python scripts/restaurant_cli.py status
+.venv/bin/python scripts/restaurant_cli.py score --limit 5 --dry-run
+```

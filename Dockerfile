@@ -1,17 +1,17 @@
-# Use an official Python runtime as a parent image
-FROM python:3.11-slim
+FROM python:3.13-slim
 
-# Set the working directory in the container
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH="/app"
+
 WORKDIR /app
 
-# Copy the requirements file into the container at /app
 COPY requirements.txt .
 
-# Install any needed packages specified in requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt && \
+    useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser
 
-# Copy the rest of the application's code from the host to the image's filesystem at /app
-COPY *.py ./
+COPY --chown=appuser:appuser app/ /app/app/
 
-# Run app.py when the container launches
-ENTRYPOINT streamlit run st_app.py --server.port=$PORT --server.address=0.0.0.0
+USER appuser
+
+CMD ["python", "-m", "app.cron.fetch_weekly"]

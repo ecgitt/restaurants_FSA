@@ -1,0 +1,15 @@
+.git
+.venv
+tests/
+skills/
+scripts/
+docs/
+**/test_*.py
+**/__pycache__
+*.pyc
+*.db
+.ruff_cache
+.pytest_cache
+*.md
+.DS_Store
+requirements-dev.txt
